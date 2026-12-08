@@ -1,0 +1,4 @@
+#!/bin/sh
+# Installed into .git/hooks/post-commit. A commit publishes HEAD to the server.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\Users\user\Documents\ThankGodForJesusChrist\ThankGodFor100App\ThankGodForChatBySubjects\scripts\ssh\Publish-Server.ps1','-FromHook' -WindowStyle Hidden"
+exit 0
