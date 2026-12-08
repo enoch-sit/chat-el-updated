@@ -78,12 +78,6 @@ const COPY = defineCopy({
     welcome: "歡迎回來！",
     intro: "輸入用戶名和密碼，就可以開始學習！！！",
     loggedOut: "你已經登出了，下次再見！",
-    ssoSwitchHeading: "想用另一個 EdCity 帳戶？",
-    ssoHeading: "eLAFP計劃請用EdCity賬戶登入",
-    ssoSwitchHint: "按一下下面的按鈕，會先離開 EdCity，然後請你重新輸入 EdCity 帳戶。",
-    ssoHint: "按一下下面的按鈕就可以進入。",
-    ssoButtonAlt: "使用 EdCity 帳戶登入",
-    orPassword: "或者用用戶名和密碼",
     username: "用戶名",
     password: "密碼",
     hidePassword: "隱藏密碼",
@@ -115,13 +109,6 @@ const COPY = defineCopy({
     welcome: "Welcome back!",
     intro: "Type your username and password to start learning!",
     loggedOut: "You have logged out. See you next time!",
-    ssoSwitchHeading: "Want to use another EdCity account?",
-    ssoHeading: "eLAFP: please log in with your EdCity account",
-    ssoSwitchHint:
-      "Press the button below. It will leave EdCity first, then ask for your EdCity account again.",
-    ssoHint: "Press the button below to go in.",
-    ssoButtonAlt: "Log in with EdCity account",
-    orPassword: "or use your username and password",
     username: "Username",
     password: "Password",
     hidePassword: "Hide password",
@@ -176,7 +163,7 @@ function ProfileIdHint({ value }: { value: string }) {
   );
 }
 
-export function LoginForm({ ssoEnabled }: { ssoEnabled: boolean }) {
+export function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { refreshUser } = useAuth();
@@ -210,28 +197,6 @@ export function LoginForm({ ssoEnabled }: { ssoEnabled: boolean }) {
     : null;
   const unprovisionedRef =
     ssoErrorCode === "sso_not_provisioned" ? searchParams.get("ref") : null;
-
-  // Failures where the answer is "not this EdCity account". Retrying with the
-  // same one cannot succeed, and EdConnect is an SSO — with its session still
-  // live, authorize signs the same person straight back in without prompting, so
-  // the button would appear to do nothing and land on this error again. `renew`
-  // makes the start route end the EdConnect session first.
-  //
-  // The transient codes (sso_state, sso_no_code, sso_failed) are deliberately
-  // absent: there the account is fine and the flow broke, so plain retry is the
-  // right move and logging the user out of every other EdCity service is not.
-  const needsRenew =
-    ssoErrorCode !== null &&
-    ["sso_not_provisioned", "sso_no_school", "sso_school_disabled", "sso_denied"].includes(
-      ssoErrorCode
-    );
-
-  // A top-level navigation, not a fetch: the browser has to be handed to
-  // EdConnect and brought back, and an XHR would follow the redirect internally
-  // and land EdConnect's login page HTML in a JSON parser.
-  const ssoHref =
-    `${basePath}/api/auth/sso/edconnect/start?from=${encodeURIComponent(from)}` +
-    (needsRenew ? "&renew=1" : "");
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -352,63 +317,6 @@ export function LoginForm({ ssoEnabled }: { ssoEnabled: boolean }) {
               >
                 {ssoErrorMessage}
                 {unprovisionedRef && <ProfileIdHint value={unprovisionedRef} />}
-              </div>
-            )}
-
-            {/* EdCity first, because for a school that has SSO switched on it is
-                the method most pupils will use, and the one that asks them to
-                remember nothing. The password form stays fully visible below
-                rather than behind a "more options" step. */}
-            {ssoEnabled && (
-              <section
-                aria-labelledby="sso-heading"
-                className="mt-6 rounded-[12px] bg-[#eef4ff] p-4"
-              >
-                <h2 id="sso-heading" className="text-[16px] font-semibold text-[#080808]">
-                  {needsRenew ? copy.ssoSwitchHeading : copy.ssoHeading}
-                </h2>
-                {/* When the last attempt failed on identity, the button no longer
-                    does what the child just saw it do: it leaves EdCity first and
-                    asks for the account again. Saying so avoids the reading that
-                    the button is broken — which is exactly how it looks when
-                    EdConnect's session makes the round trip invisible. */}
-                <p className="mt-1 text-[15px] leading-6 text-[#4d4d4d]">
-                  {needsRenew ? copy.ssoSwitchHint : copy.ssoHint}
-                </p>
-
-                {/* The supplied EdConnect artwork is already a finished button:
-                    it carries its own border, its own grey fill and transparent
-                    rounded corners. It is used at full width and unaltered — the
-                    bordered box that used to wrap it drew a second edge around the
-                    first and squeezed the image to 40px tall. At the card's width
-                    the same asset is roughly 84px tall, which is a far easier
-                    target for a child than the old 56px row.
-
-                    The tinted panel does the grouping the border was failing at,
-                    and has no stroke of its own so nothing competes with the
-                    button's edge. */}
-                <a
-                  href={ssoHref}
-                  className="mt-3 block rounded-[10px] transition-transform hover:-translate-y-[1px] active:translate-y-[1px] focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-[#146ef5]"
-                >
-                  <img
-                    src={`${basePath}/edcity/EdConnect%20Login%20Button_Chi.png`}
-                    alt={copy.ssoButtonAlt}
-                    width={351}
-                    height={74}
-                    className="h-auto w-full"
-                  />
-                </a>
-              </section>
-            )}
-
-            {ssoEnabled && (
-              <div className="mt-6 flex items-center gap-3">
-                <span className="h-0.5 flex-1 rounded bg-[#ececec]" />
-                <span className="text-[14px] font-medium text-[#5a5a5a]">
-                  {copy.orPassword}
-                </span>
-                <span className="h-0.5 flex-1 rounded bg-[#ececec]" />
               </div>
             )}
 

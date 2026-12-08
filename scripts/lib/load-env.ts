@@ -11,8 +11,9 @@
  *
  * Precedence, highest first:
  *   1. the real environment (never overwritten — this is what Docker injects)
- *   2. .env.local   (local development secrets, gitignored)
- *   3. .env         (what docker compose reads)
+ *   2. .env.development.local  (this machine's test database; gitignored)
+ *   3. .env.local   (local development secrets, gitignored)
+ *   4. .env         (what docker compose reads)
  *
  * Inside the `tools` container none of these files exist (.dockerignore excludes
  * .env*) and every variable arrives through the compose `environment` block, so
@@ -100,14 +101,17 @@ function findProjectRoot(): string {
 }
 
 /**
- * Load .env.local then .env from the project root into process.env, without
- * overwriting anything already set. Returns the files that contributed a value.
+ * Load .env.development.local, then .env.local, then .env from the project root
+ * into process.env, without overwriting anything already set. Returns the files
+ * that contributed a value. The development-local file is loaded first so a
+ * Windows test database overrides .env.local for these scripts the same way
+ * Next.js prefers it during `next dev`.
  */
 export function loadEnv(): string[] {
   const root = findProjectRoot();
   const loaded: string[] = [];
 
-  for (const name of [".env.local", ".env"]) {
+  for (const name of [".env.development.local", ".env.local", ".env"]) {
     if (parseAndApply(path.join(root, name)) > 0) loaded.push(name);
   }
 
@@ -129,7 +133,7 @@ export function requireMongoUri(): string {
   if (!uri) {
     console.error(
       "ERROR: MONGODB_URI is not set.\n" +
-        "  - locally: put it in .env.local\n" +
+        "  - locally: put it in .env.development.local or .env.local\n" +
         "  - in Docker: run via the tools profile, which supplies it\n" +
         "      docker compose run --rm tools npx tsx scripts/<script>.ts",
     );
