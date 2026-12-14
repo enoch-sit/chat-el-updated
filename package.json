@@ -15,7 +15,9 @@
     "update-user-subjects": "tsx scripts/update-user-subjects.ts",
     "backfill:token-usage": "tsx scripts/backfill-token-usage.ts",
     "migrate:student-data-access": "tsx scripts/migrate-student-data-access.ts",
-    "migrate:material-templates": "tsx scripts/migrate-material-templates.ts"
+    "migrate:material-templates": "tsx scripts/migrate-material-templates.ts",
+    "upload:html": "tsx scripts/upload-html.ts",
+    "mcp:html-upload": "tsx scripts/mcp-html-upload.ts"
   },
   "dependencies": {
     "@ai-sdk/azure": "^3.0.42",
