@@ -1,17 +1,24 @@
 "use client";
 
 import Link from "next/link";
-import { Bell, ChevronLeft, LogOut } from "lucide-react";
+import { Bell, ChevronLeft, KeyRound, LogOut } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { useAnnouncements } from "@/components/AnnouncementProvider";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
 import { useCopy } from "@/components/LocaleProvider";
 import { COMMON_COPY } from "@/lib/i18n/common";
+import { defineCopy } from "@/lib/i18n/config";
 import { basePath } from "@/lib/utils";
+
+const HEADER_COPY = defineCopy({
+  "zh-Hant": { mcpTokens: "MCP 權杖" },
+  en: { mcpTokens: "MCP tokens" },
+});
 
 export default function Header({ backHref, backLabel }: { backHref?: string; backLabel?: string } = {}) {
   const { user, logout } = useAuth();
   const copy = useCopy(COMMON_COPY);
+  const headerCopy = useCopy(HEADER_COPY);
   const announcements = useAnnouncements();
   const logoSrc = `${basePath}/logo.png`.replace(/\/+$/g, "").replace(/([^:]\/)\/+/g, "$1") || "/logo.png";
 
@@ -64,6 +71,16 @@ export default function Header({ backHref, backLabel }: { backHref?: string; bac
                 {user.role === "teacher" ? copy.roles.teacher : copy.roles.student}
               </span>
             </span>
+            {(user.role === "admin" || user.role === "teacher") && (
+              <Link
+                href="/account/access-tokens"
+                title={headerCopy.mcpTokens}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+              >
+                <KeyRound className="size-4" />
+                <span className="hidden sm:inline">{headerCopy.mcpTokens}</span>
+              </Link>
+            )}
             <button
               onClick={logout}
               title={copy.logout}

@@ -2,6 +2,7 @@
  * Local MCP server (stdio) that uploads HTML pages through the same API routes
  * and role checks as the web UI. The upload logic is shared with the CLI in
  * scripts/lib/html-upload.ts; see that file for auth and server settings.
+ * For the remote endpoint (/api/mcp with access tokens) see docs/mcp-remote.md.
  *
  * Written against the MCP stdio transport directly (newline-delimited JSON-RPC
  * 2.0) because the project has no MCP SDK dependency, and the stable SDK
