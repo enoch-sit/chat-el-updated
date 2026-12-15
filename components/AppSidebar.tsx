@@ -51,6 +51,7 @@ import {
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import { basePath } from "@/lib/utils";
+import type { SubjectValue } from "@/lib/subjects";
 import { deleteMathChatHistoryItem, getMathChatHistory, getMathChatHistoryItem, type MathChatHistorySummary } from "@/lib/math-chat-history";
 import { getEnglishChatHistory, getEnglishChatHistoryItem, deleteEnglishChatHistoryItem, type EnglishChatHistorySummary } from "@/lib/english-chat-history";
 import { getChineseChatHistory, getChineseChatHistoryItem, deleteChineseChatHistoryItem, type ChineseChatHistorySummary } from "@/lib/chinese-chat-history";
@@ -252,7 +253,9 @@ export function AppSidebar() {
   /** AI 生成圖解 — its own topic, with 圖解生成記錄 inline in this sidebar. */
   const isMathDiagram = pathname.startsWith('/math/diagram');
   /** 老師自訂工具 — its tool list lives in CustomToolsSidebar. */
-  const isMathCustomTools = pathname.startsWith('/math/custom-tools');
+  const customToolsSubject = pathname.match(
+    /^\/(math|chinese|english|science|humanities)\/custom-tools(\/|$)/,
+  )?.[1] as SubjectValue | undefined;
   const isChineseScenery = pathname.startsWith('/chinese/scenery');
   const isChineseCharacter = pathname.startsWith('/chinese/character');
   const isChineseLinZexu = pathname.startsWith('/chinese/lin-zexu');
@@ -268,6 +271,7 @@ export function AppSidebar() {
     pathname.startsWith('/english/reading-comprehension') && pathname.endsWith('/roleplay');
   const isTeacher = user?.role === "teacher";
   const isStudent = user?.role === "student";
+  const canAuthorCustomTools = isTeacher || user?.role === "admin";
 
   // English-subject screens are English by design, so the sidebar stays English
   // there whatever the interface language; everywhere else it follows the locale.
@@ -573,10 +577,10 @@ export function AppSidebar() {
               {copy.newDiagram}
             </Button>
           )
-        ) : isMathCustomTools ? (
-          // 老師自訂工具: only a teacher creates tools; a pupil opens shared ones
-          // from the list below.
-          isTeacher && (
+        ) : customToolsSubject ? (
+          // 老師自訂工具: teachers and admins create tools; a pupil opens shared
+          // ones from the list below.
+          canAuthorCustomTools && (
             <Button
               className="mt-4 w-full gap-2 bg-[#ea580c] text-white hover:bg-[#c2410c]"
               size="lg"
@@ -840,8 +844,12 @@ export function AppSidebar() {
         )}
 
         {/* 老師自訂工具 — the teacher's own tools, or those shared with the pupil */}
-        {isMathCustomTools && user && (
-          <CustomToolsSidebar isTeacher={isTeacher} locale={sidebarLocale} />
+        {customToolsSubject && user && (
+          <CustomToolsSidebar
+            subject={customToolsSubject}
+            canAuthor={canAuthorCustomTools}
+            locale={sidebarLocale}
+          />
         )}
 
         {/* English Chat History — inline in sidebar */}
@@ -968,7 +976,7 @@ export function AppSidebar() {
         {/* History trigger — hidden where an inline list already shows it
             (Chinese / Science / Humanities / English 聊天記錄, and the 圖解生成記錄
             on the AI 生成圖解 page, which keeps no 提問記錄 of its own) */}
-        {!isChineseLikeChat && !isEnglishDashboard && !isMathDiagram && !isMathCustomTools && (
+        {!isChineseLikeChat && !isEnglishDashboard && !isMathDiagram && !customToolsSubject && (
         <Sheet>
           <SheetTrigger
             render={

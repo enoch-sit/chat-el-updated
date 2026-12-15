@@ -8,6 +8,7 @@ import {
   Landmark,
   MessageSquareText,
   Route,
+  Wrench,
 } from "lucide-react";
 import TopicPicker, { type TopicCard } from "@/components/TopicPicker";
 import { useCopy } from "@/components/LocaleProvider";
@@ -68,6 +69,20 @@ const topics: TopicCard[] = [
     accent: "#7a3dff",
     cta: "Open resources",
     group: "resource",
+  },
+  {
+    id: "custom-tools",
+    label: "Teacher Tools",
+    labelEn: "Teacher Tools",
+    description:
+      "Upload, write or AI-generate HTML interactive tools and share them with classes or teachers at your school.",
+    studentDescription: "Open an interactive tool your teacher shared and try it out.",
+    // Teachers author tools here; a pupil only opens what was shared with them.
+    href: "/english/custom-tools",
+    icon: Wrench,
+    accent: "#ea580c",
+    cta: "Edit tools",
+    studentCta: "Open tools",
   },
   {
     id: "prompts",

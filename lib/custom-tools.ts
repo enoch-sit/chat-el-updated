@@ -9,6 +9,15 @@ import { SUBJECTS, type SubjectValue } from "@/lib/subjects";
 /** Topic key of 老師自訂工具 under every subject (see lib/topics.ts). */
 export const CUSTOM_TOOLS_TOPIC = "custom-tools";
 
+/**
+ * sessionStorage key holding the open tool of a subject's workspace, so leaving
+ * the page and coming back (or 開啟 from the admin list) reopens it. Math keeps
+ * its pre-subject key.
+ */
+export function customToolsSessionKey(subject: SubjectValue): string {
+  return subject === "math" ? "math-custom-tools-session" : `${subject}-custom-tools-session`;
+}
+
 export type AppAudienceRole = "teacher" | "student";
 export type AppTargetKind = "user" | "class" | "school";
 

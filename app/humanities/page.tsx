@@ -1,6 +1,6 @@
 "use client";
 
-import { ClipboardList, Droplets, FolderDown, MessageSquareText, Landmark, Swords } from "lucide-react";
+import { ClipboardList, Droplets, FolderDown, MessageSquareText, Landmark, Swords, Wrench } from "lucide-react";
 import TopicPicker, { type TopicCard } from "@/components/TopicPicker";
 import { useCopy } from "@/components/LocaleProvider";
 import { defineCopy } from "@/lib/i18n/config";
@@ -19,6 +19,13 @@ const COPY = defineCopy({
       "anti-japanese-war": {
         label: "抗日戰爭",
         description: "認識抗日戰爭的歷史與意義。",
+      },
+      "custom-tools": {
+        label: "老師自訂工具",
+        description: "上傳、編寫或用 AI 生成 HTML 互動工具，分享給本校的班別或老師。",
+        studentDescription: "打開老師分享的互動工具，動手試一試。",
+        cta: "編輯工具",
+        studentCta: "打開工具",
       },
       "pre-post-test": {
         label: "前測-後測",
@@ -49,6 +56,14 @@ const COPY = defineCopy({
       "anti-japanese-war": {
         label: "War of Resistance",
         description: "Learn about the history and meaning of the War of Resistance Against Japan.",
+      },
+      "custom-tools": {
+        label: "Teacher Tools",
+        description:
+          "Upload, write or AI-generate HTML interactive tools and share them with classes or teachers at your school.",
+        studentDescription: "Open an interactive tool your teacher shared and try it out.",
+        cta: "Edit tools",
+        studentCta: "Open tools",
       },
       "pre-post-test": {
         label: "Pre / Post Test",
@@ -89,6 +104,14 @@ const topics: Omit<TopicCard, "label" | "description" | "cta">[] = [
     // for this topic, and it repeated the colour of the 人文科 sticker sitting
     // right above the card. Dark enough for white button text (6.2:1).
     accent: "#c1121f",
+  },
+  {
+    id: "custom-tools",
+    labelEn: "Teacher Tools",
+    // Teachers author tools here; a pupil only opens what was shared with them.
+    href: "/humanities/custom-tools",
+    icon: Wrench,
+    accent: "#ea580c",
   },
   {
     id: "pre-post-test",

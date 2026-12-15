@@ -24,6 +24,7 @@ import {
 import { DiagramShareDialog } from "@/components/DiagramShareDialog";
 import { toolIconMap } from "@/contexts/ToolboxContext";
 import type { CustomToolSummary } from "@/lib/custom-tools";
+import type { SubjectValue } from "@/lib/subjects";
 import { defineCopy, type Locale } from "@/lib/i18n/config";
 import { basePath } from "@/lib/utils";
 
@@ -45,6 +46,8 @@ const COPY = defineCopy({
     cancel: "取消",
     deleteFailed: "刪除失敗，請稍後再試。",
     shareDescription: "選擇哪些班別的學生可以在「老師自訂工具」看到這個工具。可選本校本學年的任何班別。",
+    sourceShared: "共享",
+    sourceAssigned: "指派",
   },
   en: {
     heading: "My tools",
@@ -64,13 +67,19 @@ const COPY = defineCopy({
     deleteFailed: "Couldn't delete. Please try again later.",
     shareDescription:
       "Choose which classes can see this tool in Teacher Tools. You can pick any class at your school this school year.",
+    sourceShared: "Shared",
+    sourceAssigned: "Assigned",
   },
 });
 
 /**
- * The tool list of 老師自訂工具, shown in AppSidebar on /math/custom-tools.
+ * The tool list of 老師自訂工具, shown in AppSidebar on /<subject>/custom-tools.
  *
- * It talks to the workspace (app/math/custom-tools/page.tsx) through window
+ * It lists the subject's tools the caller can read; share and delete appear
+ * only where the server's `permissions` allow them, and tools that are not the
+ * caller's own carry a 共享 / 指派 label from `source`.
+ *
+ * It talks to the workspace (components/custom-tools/CustomToolsWorkspace.tsx) through window
  * events, the same way 圖解生成記錄 does:
  *   - "custom-tools:open"   { id }  → the workspace loads that tool
  *   - "custom-tools:new"            → the workspace clears (after a delete)
@@ -78,7 +87,15 @@ const COPY = defineCopy({
  *   - "custom-tools:saved"          ← refetch the list
  *   - "custom-tools:active" { id }  ← highlight the open tool
  */
-export function CustomToolsSidebar({ isTeacher, locale }: { isTeacher: boolean; locale: Locale }) {
+export function CustomToolsSidebar({
+  subject,
+  canAuthor,
+  locale,
+}: {
+  subject: SubjectValue;
+  canAuthor: boolean;
+  locale: Locale;
+}) {
   const copy = COPY[locale];
   const [items, setItems] = useState<CustomToolSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -88,11 +105,11 @@ export function CustomToolsSidebar({ isTeacher, locale }: { isTeacher: boolean; 
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
-    fetch(`${basePath}/api/custom-tools`, { credentials: "include" })
+    fetch(`${basePath}/api/custom-tools?subject=${encodeURIComponent(subject)}`, { credentials: "include" })
       .then((res) => (res.ok ? res.json() : { items: [] }))
       .then((data: { items?: CustomToolSummary[] }) => setItems(data.items ?? []))
       .catch(() => {});
-  }, []);
+  }, [subject]);
 
   useEffect(() => {
     refresh();
@@ -148,13 +165,13 @@ export function CustomToolsSidebar({ isTeacher, locale }: { isTeacher: boolean; 
     <SidebarGroup>
       <SidebarGroupLabel className="flex items-center gap-1.5">
         <Wrench className="size-3.5" />
-        {isTeacher ? copy.heading : copy.headingStudent}
+        {canAuthor ? copy.heading : copy.headingStudent}
       </SidebarGroupLabel>
-      {isTeacher && <p className="px-3 pb-1 text-[10px] text-muted-foreground">{copy.hintTeacher}</p>}
+      {canAuthor && <p className="px-3 pb-1 text-[10px] text-muted-foreground">{copy.hintTeacher}</p>}
 
       {items.length === 0 ? (
         <p className="px-3 py-2 text-xs text-muted-foreground">
-          {isTeacher ? copy.emptyTeacher : copy.emptyStudent}
+          {canAuthor ? copy.emptyTeacher : copy.emptyStudent}
         </p>
       ) : (
         <SidebarMenu>
@@ -167,6 +184,14 @@ export function CustomToolsSidebar({ isTeacher, locale }: { isTeacher: boolean; 
                 {tools.map((tool) => {
                   const Icon = toolIconMap[tool.icon] ?? Variable;
                   const isActive = activeId === tool.id;
+                  const canShare = !!tool.permissions?.canShare;
+                  const canDelete = !!tool.permissions?.canDelete;
+                  const sourceLabel =
+                    tool.source === "shared"
+                      ? copy.sourceShared
+                      : tool.source === "assigned"
+                        ? copy.sourceAssigned
+                        : null;
                   return (
                     <SidebarMenuSubItem key={tool.id} className="flex items-center gap-0.5">
                       <SidebarMenuSubButton
@@ -200,41 +225,44 @@ export function CustomToolsSidebar({ isTeacher, locale }: { isTeacher: boolean; 
                         </span>
                         <span className="flex min-w-0 flex-col">
                           <span className="whitespace-normal break-words text-xs leading-snug">{tool.title}</span>
-                          {isTeacher && tool.sharedWithStudents && (
+                          {canShare && tool.sharedWithStudents && (
                             <span className="text-[10px] font-normal text-[#16a34a]">{copy.shared}</span>
+                          )}
+                          {sourceLabel && (
+                            <span className="text-[10px] font-normal text-[#ea580c]">{sourceLabel}</span>
                           )}
                         </span>
                       </SidebarMenuSubButton>
-                      {isTeacher && (
-                        <>
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant={tool.sharedWithStudents ? "default" : "ghost"}
-                            className={
-                              tool.sharedWithStudents
-                                ? "size-6 shrink-0 bg-[#146ef5] text-white hover:bg-[#0055d4]"
-                                : "size-6 shrink-0 text-muted-foreground"
-                            }
-                            title={tool.sharedWithStudents ? copy.unshareTitle : copy.shareTitle}
-                            onClick={() => setShareTool(tool)}
-                          >
-                            <Share2 className="size-3" />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            className="size-6 shrink-0 rounded-[4px] text-muted-foreground hover:bg-[#fee2e2] hover:text-[#b91c1c]"
-                            title={copy.delete}
-                            onClick={() => {
-                              setDeleteError(null);
-                              setPendingDelete(tool);
-                            }}
-                          >
-                            <Trash2 className="size-3" />
-                          </Button>
-                        </>
+                      {canShare && (
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant={tool.sharedWithStudents ? "default" : "ghost"}
+                          className={
+                            tool.sharedWithStudents
+                              ? "size-6 shrink-0 bg-[#146ef5] text-white hover:bg-[#0055d4]"
+                              : "size-6 shrink-0 text-muted-foreground"
+                          }
+                          title={tool.sharedWithStudents ? copy.unshareTitle : copy.shareTitle}
+                          onClick={() => setShareTool(tool)}
+                        >
+                          <Share2 className="size-3" />
+                        </Button>
+                      )}
+                      {canDelete && (
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          className="size-6 shrink-0 rounded-[4px] text-muted-foreground hover:bg-[#fee2e2] hover:text-[#b91c1c]"
+                          title={copy.delete}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setPendingDelete(tool);
+                          }}
+                        >
+                          <Trash2 className="size-3" />
+                        </Button>
                       )}
                     </SidebarMenuSubItem>
                   );
@@ -284,6 +312,7 @@ export function CustomToolsSidebar({ isTeacher, locale }: { isTeacher: boolean; 
           toolKey={shareTool.id}
           diagramTitle={shareTool.title}
           description={copy.shareDescription}
+          colleagues={{ enabled: true }}
           endpoints={{
             load: `${basePath}/api/custom-tools/${encodeURIComponent(shareTool.id)}/share`,
             save: `${basePath}/api/custom-tools/${encodeURIComponent(shareTool.id)}/share`,

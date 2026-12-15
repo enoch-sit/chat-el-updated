@@ -1,6 +1,6 @@
 "use client";
 
-import { ClipboardList, FlaskConical, FolderDown, MessageSquareText, Rocket, Zap } from "lucide-react";
+import { ClipboardList, FlaskConical, FolderDown, MessageSquareText, Rocket, Wrench, Zap } from "lucide-react";
 import TopicPicker, { type TopicCard } from "@/components/TopicPicker";
 import { useCopy } from "@/components/LocaleProvider";
 import { defineCopy } from "@/lib/i18n/config";
@@ -20,6 +20,13 @@ const COPY = defineCopy({
         label: "航天科技",
         description:
           "透過互動遊戲認識中國航天成就、火星探測與導航衛星，也可以隨時跟「小空」對話探索太空知識。",
+      },
+      "custom-tools": {
+        label: "老師自訂工具",
+        description: "上傳、編寫或用 AI 生成 HTML 互動工具，分享給本校的班別或老師。",
+        studentDescription: "打開老師分享的互動工具，動手試一試。",
+        cta: "編輯工具",
+        studentCta: "打開工具",
       },
       "pre-post-test": {
         label: "前測-後測",
@@ -51,6 +58,14 @@ const COPY = defineCopy({
         label: "Aerospace",
         description:
           "Play interactive games about China's space achievements, Mars exploration and navigation satellites, and chat with Little Space any time to explore space.",
+      },
+      "custom-tools": {
+        label: "Teacher Tools",
+        description:
+          "Upload, write or AI-generate HTML interactive tools and share them with classes or teachers at your school.",
+        studentDescription: "Open an interactive tool your teacher shared and try it out.",
+        cta: "Edit tools",
+        studentCta: "Open tools",
       },
       "pre-post-test": {
         label: "Pre / Post Test",
@@ -88,6 +103,14 @@ const topics: Omit<TopicCard, "label" | "description" | "cta">[] = [
     href: "/science/aerospace",
     icon: Rocket,
     accent: "#146ef5",
+  },
+  {
+    id: "custom-tools",
+    labelEn: "Teacher Tools",
+    // Teachers author tools here; a pupil only opens what was shared with them.
+    href: "/science/custom-tools",
+    icon: Wrench,
+    accent: "#ea580c",
   },
   {
     id: "pre-post-test",

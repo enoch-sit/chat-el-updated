@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
 import { useCopy } from "@/components/LocaleProvider";
 import { defineCopy } from "@/lib/i18n/config";
 import { basePath } from "@/lib/utils";
@@ -31,6 +32,7 @@ const COPY = defineCopy({
     share: "分享",
     update: "更新分享",
     actionFailed: "更新分享狀態失敗，請稍後再試。",
+    colleagues: "分享給本校老師",
   },
   en: {
     title: "Share with pupils",
@@ -47,6 +49,7 @@ const COPY = defineCopy({
     share: "Share",
     update: "Update sharing",
     actionFailed: "Couldn't update sharing. Please try again later.",
+    colleagues: "Share with teachers at my school",
   },
 });
 
@@ -80,6 +83,7 @@ export function DiagramShareDialog({
   onChanged,
   endpoints,
   description,
+  colleagues,
 }: {
   toolKey: string;
   diagramTitle?: string | null;
@@ -89,6 +93,12 @@ export function DiagramShareDialog({
   endpoints?: { load: string; save: string };
   /** Replaces the dialog's explanation, which otherwise talks about 圖解. */
   description?: string;
+  /**
+   * 老師自訂工具 only: also offer sharing with the other teachers at the
+   * creator's school (`sharedWithColleagues` in the GET and PATCH bodies).
+   * Without it the dialog sends exactly what it always has.
+   */
+  colleagues?: { enabled: boolean };
 }) {
   const copy = useCopy(COPY);
   const loadUrl =
@@ -98,6 +108,10 @@ export function DiagramShareDialog({
   const [classes, setClasses] = useState<ShareClass[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [isShared, setIsShared] = useState(false);
+  const withColleagues = !!colleagues?.enabled;
+  const [colleaguesOn, setColleaguesOn] = useState(false);
+  /** As loaded, so "stop sharing" can tell whether anything is still shared. */
+  const [colleaguesSaved, setColleaguesSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -111,11 +125,14 @@ export function DiagramShareDialog({
           classes: ShareClass[];
           selectedClassIds: string[];
           sharedWithStudents: boolean;
+          sharedWithColleagues?: boolean;
         };
         if (cancelled) return;
         setClasses(body.classes);
         setSelected(new Set(body.selectedClassIds));
         setIsShared(body.sharedWithStudents);
+        setColleaguesOn(!!body.sharedWithColleagues);
+        setColleaguesSaved(!!body.sharedWithColleagues);
       } catch (err) {
         if (cancelled) return;
         setClasses([]);
@@ -129,7 +146,7 @@ export function DiagramShareDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toolKey]);
 
-  async function submit(sharedWithStudents: boolean) {
+  async function submit(sharedWithStudents: boolean, sharedWithColleagues?: boolean) {
     setSaving(true);
     setError(null);
     try {
@@ -140,6 +157,7 @@ export function DiagramShareDialog({
           toolKey,
           sharedWithStudents,
           ...(sharedWithStudents ? { classIds: [...selected] } : {}),
+          ...(withColleagues && sharedWithColleagues !== undefined ? { sharedWithColleagues } : {}),
         }),
       });
       if (!res.ok) {
@@ -166,6 +184,18 @@ export function DiagramShareDialog({
 
   const loading = classes === null;
   const allSelected = !!classes && classes.length > 0 && classes.every((c) => selected.has(c.id));
+  /** Anything shared now, with pupils or (when offered) with colleagues. */
+  const anyShared = isShared || (withColleagues && colleaguesSaved);
+  // With the colleague switch, sharing with teachers alone (no class) is allowed.
+  const primaryDisabled =
+    saving ||
+    loading ||
+    (withColleagues ? selected.size === 0 && !colleaguesOn && !anyShared : selected.size === 0);
+
+  function submitPrimary() {
+    if (withColleagues) void submit(selected.size > 0, colleaguesOn);
+    else void submit(true);
+  }
 
   return (
     <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
@@ -180,6 +210,19 @@ export function DiagramShareDialog({
             <p className="mb-3 line-clamp-2 rounded-lg bg-muted px-3 py-2 text-sm font-medium text-foreground">
               {diagramTitle}
             </p>
+          )}
+
+          {withColleagues && !loading && (
+            <div className="mb-3 flex items-center justify-between gap-3 rounded-[4px] border border-[#d8d8d8] px-3 py-2">
+              <span id="share-colleagues-label" className="text-sm font-medium">
+                {copy.colleagues}
+              </span>
+              <Switch
+                aria-labelledby="share-colleagues-label"
+                checked={colleaguesOn}
+                onCheckedChange={(on) => setColleaguesOn(on)}
+              />
+            </div>
           )}
 
           {loading ? (
@@ -225,12 +268,12 @@ export function DiagramShareDialog({
         </DialogBody>
 
         <DialogFooter className="flex-row flex-wrap justify-end gap-2">
-          {isShared && (
+          {anyShared && (
             <Button
               type="button"
               variant="ghost"
               disabled={saving}
-              onClick={() => void submit(false)}
+              onClick={() => void submit(false, false)}
               className="mr-auto rounded-[4px] text-[#b91c1c] hover:bg-[#fee2e2] hover:text-[#b91c1c]"
             >
               {copy.stopSharing}
@@ -247,12 +290,12 @@ export function DiagramShareDialog({
           </Button>
           <Button
             type="button"
-            disabled={saving || loading || selected.size === 0}
-            onClick={() => void submit(true)}
+            disabled={primaryDisabled}
+            onClick={submitPrimary}
             className="rounded-[4px] bg-[#146ef5] text-white hover:bg-[#0055d4]"
           >
             {saving ? <Loader2 className="size-4 animate-spin" /> : <Share2 className="size-4" />}
-            {isShared ? copy.update : copy.share}
+            {anyShared ? copy.update : copy.share}
           </Button>
         </DialogFooter>
       </DialogContent>

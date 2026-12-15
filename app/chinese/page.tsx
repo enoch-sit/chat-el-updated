@@ -8,6 +8,7 @@ import {
   MessageSquareText,
   PenTool,
   ScrollText,
+  Wrench,
 } from "lucide-react";
 import TopicPicker, { type TopicCard } from "@/components/TopicPicker";
 
@@ -72,6 +73,19 @@ const topics: TopicCard[] = [
     accent: "#7a3dff",
     group: "resource",
     cta: "打開資源",
+  },
+  {
+    id: "custom-tools",
+    label: "老師自訂工具",
+    labelEn: "Teacher Tools",
+    description: "上傳、編寫或用 AI 生成 HTML 互動工具，分享給本校的班別或老師。",
+    studentDescription: "打開老師分享的互動工具，動手試一試。",
+    // Teachers author tools here; a pupil only opens what was shared with them.
+    href: "/chinese/custom-tools",
+    icon: Wrench,
+    accent: "#ea580c",
+    cta: "編輯工具",
+    studentCta: "打開工具",
   },
   {
     id: "prompts",
