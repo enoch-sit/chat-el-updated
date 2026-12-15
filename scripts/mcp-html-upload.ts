@@ -1,7 +1,16 @@
 /**
- * Local MCP server (stdio) that uploads HTML pages through the same API routes
- * and role checks as the web UI. The upload logic is shared with the CLI in
- * scripts/lib/html-upload.ts; see that file for auth and server settings.
+ * Local MCP server (stdio) that uploads HTML pages and manages subject HTML
+ * apps (老師自訂工具) through the same API routes and role checks as the web UI.
+ *
+ * Tools: upload_html_diagram, upload_html_material, and the app tools
+ * list_html_app_subjects, list_html_apps, get_html_app, create_html_app,
+ * generate_html_app, update_html_app, delete_html_app, get_html_app_sharing,
+ * share_html_app, get_html_app_assignments, assign_html_app. The app tools call
+ * /api/custom-tools/** with the user's cookie (scripts/lib/html-apps.ts), so
+ * the server decides access per account.
+ *
+ * The upload logic is shared with the CLI in scripts/lib/html-upload.ts; see
+ * that file for auth and server settings.
  * For the remote endpoint (/api/mcp with access tokens) see docs/mcp-remote.md.
  *
  * Written against the MCP stdio transport directly (newline-delimited JSON-RPC
@@ -9,7 +18,7 @@
  * (1.32.x) stops at protocol 2025-11-25. This server is "dual-era": protocol
  * 2026-07-28 (per-request `_meta`, no handshake) and the legacy `initialize`
  * handshake (2024-11-05 .. 2025-11-25). The protocol handling lives in
- * lib/mcp/server.ts and the tool definitions in lib/mcp/tools/html-upload.ts,
+ * lib/mcp/server.ts and the tool definitions in lib/mcp/tools/ (index.ts),
  * shared with the remote Streamable HTTP endpoint. This file only does stdio
  * framing, cancellation and the HTTP-client backend.
  *
@@ -36,7 +45,10 @@
 import readline from "node:readline";
 import { ERR, isObject, type JsonRpcId } from "../lib/mcp/protocol";
 import { createMcpServer, type LegacyState } from "../lib/mcp/server";
-import { HTML_UPLOAD_INSTRUCTIONS, htmlUploadTools, type McpToolContext } from "../lib/mcp/tools/html-upload";
+import { appsBackend } from "../lib/mcp/tools/html-apps";
+import type { McpToolContext } from "../lib/mcp/tools/html-upload";
+import { MCP_INSTRUCTIONS, mcpTools } from "../lib/mcp/tools/index";
+import { fetchApiCaller } from "./lib/html-apps";
 import { loadEnv } from "./lib/load-env";
 import { configFromEnv, loadHtml, postDiagram, postMaterial } from "./lib/html-upload";
 
@@ -44,8 +56,8 @@ const SERVER_NAME = "chat-el-html-upload";
 
 const server = createMcpServer<McpToolContext>({
   serverInfo: { name: SERVER_NAME, version: "0.2.0" },
-  instructions: HTML_UPLOAD_INSTRUCTIONS,
-  tools: htmlUploadTools({
+  instructions: MCP_INSTRUCTIONS,
+  tools: mcpTools({
     // Only .html/.htm files are read (loadHtml), so a client cannot be talked
     // into uploading .env or a key file as a "page".
     readLocalFile: (filePath) => {
@@ -64,6 +76,7 @@ const context: McpToolContext = {
     saveDiagram: (input) => postDiagram(configFromEnv(), input),
     addMaterial: (input) => postMaterial(configFromEnv(), input),
   },
+  htmlApps: appsBackend((call) => fetchApiCaller(configFromEnv())(call)),
 };
 
 /** One process, one client: the legacy handshake state lives for the whole process. */

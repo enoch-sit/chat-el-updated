@@ -73,6 +73,8 @@ export class ToolError extends Error {
   constructor(
     message: string,
     readonly status?: number,
+    /** The API's error `code` (e.g. topic_closed, not_found), when there is one. */
+    readonly code?: string,
   ) {
     super(message);
     this.name = "ToolError";

@@ -16,6 +16,7 @@
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "../../upload-limits";
 import { ToolError, type ToolDefinition } from "../protocol";
 import type { ToolHandler } from "../server";
+import type { HtmlAppsBackend } from "./html-apps";
 
 export const MATERIAL_AUDIENCES = ["teacher", "student", "both"] as const;
 export type MaterialAudience = (typeof MATERIAL_AUDIENCES)[number];
@@ -42,6 +43,7 @@ export interface HtmlUploadBackend {
 /** Per-call context handed to every tool. Later tool modules add fields. */
 export interface McpToolContext {
   htmlUpload: HtmlUploadBackend;
+  htmlApps: HtmlAppsBackend;
 }
 
 export interface HtmlUploadToolOptions {
@@ -53,7 +55,7 @@ export const HTML_UPLOAD_INSTRUCTIONS =
   "Uploads HTML pages into the chat-el web app as the signed-in user: " +
   "upload_html_diagram saves a 圖解 (teachers), upload_html_material adds to the learning-material pool (admins).";
 
-const REMOTE_FILE_PATH_ERROR = "filePath is not supported by the remote server; pass the page in html";
+export const REMOTE_FILE_PATH_ERROR = "filePath is not supported by the remote server; pass the page in html";
 
 const MAX_TITLE = 200;
 const MAX_FILENAME = 255;

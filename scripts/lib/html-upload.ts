@@ -181,7 +181,7 @@ async function errorMessage(res: Response): Promise<string> {
  * redirects are never followed: a followed redirect would return the login
  * page with status 200 and look like success.
  */
-async function send(config: ClientConfig, route: string, init: RequestInit, cookie?: string): Promise<Response> {
+export async function send(config: ClientConfig, route: string, init: RequestInit, cookie?: string): Promise<Response> {
   const headers = new Headers(init.headers);
   if (cookie) headers.set("Cookie", `session=${cookie}`);
   let res: Response;

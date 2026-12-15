@@ -1,6 +1,7 @@
 import { createMcpServer } from "@/lib/mcp/server";
 import { createMcpHttpHandler } from "@/lib/mcp/http";
-import { HTML_UPLOAD_INSTRUCTIONS, htmlUploadTools, type McpToolContext } from "@/lib/mcp/tools/html-upload";
+import type { McpToolContext } from "@/lib/mcp/tools/html-upload";
+import { MCP_INSTRUCTIONS, mcpTools } from "@/lib/mcp/tools";
 import { authenticateMcpRequest, serverToolContext } from "@/lib/mcp/server-backend";
 
 /**
@@ -19,9 +20,9 @@ export const runtime = "nodejs";
 
 const server = createMcpServer<McpToolContext>({
   serverInfo: { name: "chat-el", version: "0.1.0" },
-  instructions: HTML_UPLOAD_INSTRUCTIONS,
+  instructions: MCP_INSTRUCTIONS,
   // No readLocalFile: the remote server never reads its own filesystem.
-  tools: htmlUploadTools({}),
+  tools: mcpTools({}),
   exposeUnexpectedErrors: false,
   onUnexpectedError: (err, tool) => console.error("[mcp] tool", tool, err),
 });

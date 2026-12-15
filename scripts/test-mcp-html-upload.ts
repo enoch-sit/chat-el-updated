@@ -175,7 +175,7 @@ async function legacyFlow(baseUrl: string) {
   check("initialize 2025-06-18 -> 2025-06-18", init?.protocolVersion === "2025-06-18", init);
   check("initialize returns serverInfo and tools capability", typeof init?.serverInfo?.name === "string" && typeof init?.capabilities?.tools === "object", init);
   check("legacy ping -> {}", JSON.stringify(supported.byId.get(2)?.result) === "{}", supported.byId.get(2));
-  check("legacy tools/list without _meta", supported.byId.get(3)?.result?.tools?.length === 2, supported.byId.get(3));
+  check("legacy tools/list without _meta", supported.byId.get(3)?.result?.tools?.length === 13, supported.byId.get(3));
   check("legacy tools/call error path -> isError", supported.byId.get(4)?.result?.isError === true, supported.byId.get(4));
   check("legacy session exits 0", supported.code === 0, supported.code);
 

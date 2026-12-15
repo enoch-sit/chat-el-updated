@@ -9,6 +9,7 @@ import { ToolError } from "./protocol";
 import { verifyToken, type TokenRecord, type TokenStore } from "./tokens";
 import type { AuthResult, McpPrincipal } from "./http";
 import type { McpToolContext } from "./tools/html-upload";
+import { serverHtmlAppsBackend } from "./server-html-apps";
 
 /**
  * Real data layer for the remote MCP endpoint: the Mongo token store, request
@@ -128,5 +129,6 @@ export function serverToolContext(principal: McpPrincipal): McpToolContext {
         return { ...result.material };
       },
     },
+    htmlApps: serverHtmlAppsBackend(principal.userId),
   };
 }

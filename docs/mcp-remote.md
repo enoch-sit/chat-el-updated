@@ -101,11 +101,36 @@ Gemini CLI expands `$VAR` and `${VAR}` in `settings.json` string values.
 |---|---|---|
 | `upload_html_diagram` | Teachers, when the school has `math:ai-diagram` open | Saves an HTML page as a 圖解 (AI diagram), private until shared from the web UI |
 | `upload_html_material` | Admins | Adds an HTML file to the learning-material pool |
+| `list_html_app_subjects` | Admins and teachers | Lists every subject with whether you can view and create HTML apps (老師自訂工具) there |
+| `list_html_apps` | Admins and teachers | Lists the apps you can see in one subject or `all`, each with `permissions` and `source` (`own`, `admin`, `assigned`, `shared`) |
+| `get_html_app` | Anyone who can see the app | Returns one app with its HTML, `permissions` and `source` |
+| `create_html_app` | Admins; teachers where the subject's 老師自訂工具 topic is open | Creates an app in a subject from your HTML (`html`, or `filePath` on the stdio server); private until shared |
+| `generate_html_app` | Same as `create_html_app` | Generates an app with AI from a `prompt`; `save: true` stores it as a new app, or replaces the HTML of `toolId` |
+| `update_html_app` | Admins and the app's creator | Changes title, `sub`, `group`, `icon`, `iconBg` or the HTML |
+| `delete_html_app` | Admins and the app's creator | Deletes an app |
+| `get_html_app_sharing` | Admins and the app's creator | Shows the creator's classes and whether pupils and colleagues can see the app |
+| `share_html_app` | Admins and the app's creator | Shares with pupils in chosen classes (`sharedWithStudents`, `classIds`) and/or colleagues (`sharedWithColleagues`) at the creator's school |
+| `get_html_app_assignments` | Admins | Shows the users, classes and schools the app is assigned to, with warnings |
+| `assign_html_app` | Admins | Replaces the assignment list (`[{ kind: user\|class\|school, id, roles? }]`; an empty list removes all) |
+
+Access to the app tools is decided by the server for each account, with the same
+rules as the web UI: admins can use every app, creators manage their own, and a
+teacher needs the subject granted and its 老師自訂工具 topic opened by the school.
+The tool layer only checks argument shapes. A refused call comes back as a tool
+error ending in the HTTP status and code, for example `(HTTP 403, topic_closed)`.
+
+Typical flow:
+
+1. `list_html_app_subjects` to see where you can create apps.
+2. `create_html_app` with your HTML, or `generate_html_app` with `save: true`.
+3. `share_html_app` (teachers: your classes and colleagues) or `assign_html_app`
+   (admins: any user, class or school).
 
 The remote tools take the page content in the `html` argument. They do not accept
-`filePath`, because the server cannot read files on your machine; ask the agent to
-read the file and pass its contents. For local files without copying content, use
-the stdio server (section 9).
+`filePath` (`upload_html_*`, `create_html_app`, `update_html_app`), because the
+server cannot read files on your machine; ask the agent to read the file and pass
+its contents. For local files without copying content, use the stdio server
+(section 9).
 
 ## 7. Troubleshooting
 
@@ -115,6 +140,9 @@ the stdio server (section 9).
 | 403 "Forbidden origin" | The request carried an `Origin` header not in `MCP_ALLOWED_ORIGINS`. Desktop clients normally send none; if yours does, ask the operator to add that origin. |
 | 403 "HTTPS is required" | The request reached the production app over plain HTTP. Use the HTTPS URL. On the HTTP-only aifite deployment the operator can set `MCP_ALLOW_HTTP=1` as a stopgap; the token then travels unencrypted. |
 | 403 (other message) | Your account lacks the role or subject access the tool needs (see section 6). |
+| Tool error `(HTTP 403, topic_closed)` | The subject is not granted to your account, or your school has not opened 老師自訂工具 for it. Ask the school admin to open the topic. |
+| Tool error `(HTTP 403, forbidden)` | You can see the app but not do this to it (for example a teacher calling `assign_html_app`, or editing someone else's app). |
+| Tool error `(HTTP 404, not_found)` | The app does not exist or is not visible to this account (not yours, not shared with you, not assigned to you). |
 | 413 | The request body exceeds the 32 MiB cap. Shrink the HTML (for example, link large images instead of inlining them). |
 
 ## 8. Operator environment variables
@@ -131,7 +159,13 @@ is served by the existing app route.
 
 For uploading files from your own disk, the local stdio server
 `scripts/mcp-html-upload.ts` (`npm run mcp:html-upload`) is still available. It
-accepts `filePath` and authenticates with a session cookie (`CHAT_EL_SESSION`) or
+exposes the same tools as the remote endpoint, including every HTML app tool in
+section 6, calling the app's `/api/custom-tools` routes with your session, so the
+same per-account access applies. It accepts `filePath` and authenticates with a session cookie (`CHAT_EL_SESSION`) or
 local account credentials (`CHAT_EL_USERNAME` / `CHAT_EL_PASSWORD`); see
 `scripts/lib/html-upload.ts`. See the header comment
 in `scripts/mcp-html-upload.ts` for the client config.
+
+For scripts and terminals without an MCP client, the CLI `scripts/upload-html.ts`
+uses the same tool definitions; run `npm run upload:html -- --help` for its
+commands.

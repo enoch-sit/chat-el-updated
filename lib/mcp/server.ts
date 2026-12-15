@@ -81,7 +81,7 @@ export function createMcpServer<Ctx>(options: McpServerOptions<Ctx>): McpServer<
     } catch (err) {
       let text: string;
       if (err instanceof ToolError) {
-        text = err.status ? `${err.message} (HTTP ${err.status})` : err.message;
+        text = err.status ? `${err.message} (HTTP ${err.status}${err.code ? `, ${err.code}` : ""})` : err.message;
       } else {
         options.onUnexpectedError?.(err, handler.definition.name);
         text = options.exposeUnexpectedErrors

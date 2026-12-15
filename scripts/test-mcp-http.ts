@@ -20,7 +20,9 @@ import {
   type TokenStore,
 } from "../lib/mcp/tokens";
 import { createMcpHttpHandler, type AuthResult } from "../lib/mcp/http";
-import { HTML_UPLOAD_INSTRUCTIONS, htmlUploadTools, type HtmlUploadBackend } from "../lib/mcp/tools/html-upload";
+import type { HtmlUploadBackend } from "../lib/mcp/tools/html-upload";
+import type { HtmlAppsBackend } from "../lib/mcp/tools/html-apps";
+import { MCP_INSTRUCTIONS, mcpTools } from "../lib/mcp/tools/index";
 
 const MODERN = "2026-07-28";
 const META = {
@@ -105,17 +107,40 @@ const backend: HtmlUploadBackend = {
   },
 };
 
+/** The app tools are covered by scripts/test-mcp-html-apps-http.ts; here they must never be reached. */
+const unusedApps = new Proxy({} as HtmlAppsBackend, {
+  get: (_target, prop) => () => {
+    throw new Error(`htmlApps.${String(prop)} must not be called in this test`);
+  },
+});
+
+const ALL_TOOL_NAMES = [
+  "assign_html_app",
+  "create_html_app",
+  "delete_html_app",
+  "generate_html_app",
+  "get_html_app",
+  "get_html_app_assignments",
+  "get_html_app_sharing",
+  "list_html_app_subjects",
+  "list_html_apps",
+  "share_html_app",
+  "update_html_app",
+  "upload_html_diagram",
+  "upload_html_material",
+];
+
 const logs: string[] = [];
 const unexpected: unknown[] = [];
 let httpsRequired = false;
 
 const handler = createMcpHttpHandler({
   authenticate,
-  makeContext: () => ({ htmlUpload: backend }),
+  makeContext: () => ({ htmlUpload: backend, htmlApps: unusedApps }),
   server: createMcpServer({
     serverInfo: { name: "chat-el", version: "0.1.0" },
-    instructions: HTML_UPLOAD_INSTRUCTIONS,
-    tools: htmlUploadTools({}),
+    instructions: MCP_INSTRUCTIONS,
+    tools: mcpTools({}),
     exposeUnexpectedErrors: false,
     onUnexpectedError: (err) => unexpected.push(err),
   }),
@@ -230,7 +255,7 @@ async function modernCases() {
   const l = await modern("list", "tools/list");
   const tools: any[] = l.body?.result?.tools ?? [];
   const names = tools.map((t) => t.name);
-  check("tools/list -> both tools sorted", JSON.stringify(names) === JSON.stringify(["upload_html_diagram", "upload_html_material"]), names);
+  check("tools/list -> all 13 tools sorted", JSON.stringify(names) === JSON.stringify(ALL_TOOL_NAMES), names);
   check("tools/list has cache hints", l.body?.result?.ttlMs === 3_600_000 && l.body?.result?.cacheScope === "public", l.body?.result);
   check("remote schemas have no filePath", tools.every((t) => !("filePath" in (t.inputSchema?.properties ?? {}))), tools.map((t) => Object.keys(t.inputSchema?.properties ?? {})));
   check("remote descriptions do not mention filePath", tools.every((t) => !/filePath/.test(JSON.stringify(t))));
@@ -301,7 +326,7 @@ async function legacyCases() {
   check("notifications/initialized -> 202 with empty body", notif.status === 202 && notif.text === "", { status: notif.status, text: notif.text });
 
   const list = await post(rpc(2, "tools/list"), { headers: hv });
-  check("legacy tools/list (header, no _meta) -> 2 tools", list.status === 200 && list.body?.result?.tools?.length === 2, list.body);
+  check("legacy tools/list (header, no _meta) -> all 13 tools", list.status === 200 && JSON.stringify(list.body?.result?.tools?.map((t: any) => t.name)) === JSON.stringify(ALL_TOOL_NAMES), list.body);
   check("legacy results carry no resultType", list.body?.result && !("resultType" in list.body.result));
 
   const ping = await post(rpc(3, "ping"), { headers: hv });
@@ -317,7 +342,7 @@ async function legacyCases() {
   check("legacy unknown method -> 200 with -32601", legacyUnknown.status === 200 && legacyUnknown.body?.error?.code === ERR.methodNotFound, legacyUnknown);
 
   const noHeader = await post(rpc(7, "tools/list"));
-  check("no version header, no initialize -> treated as 2025-03-26", noHeader.status === 200 && noHeader.body?.result?.tools?.length === 2, noHeader.body);
+  check("no version header, no initialize -> treated as 2025-03-26", noHeader.status === 200 && JSON.stringify(noHeader.body?.result?.tools?.map((t: any) => t.name)) === JSON.stringify(ALL_TOOL_NAMES), noHeader.body);
 
   const modernHeaderNoMeta = await post(rpc(8, "tools/list"), { headers: { "MCP-Protocol-Version": MODERN } });
   check("header 2026-07-28 without _meta -> 400 -32020", modernHeaderNoMeta.status === 400 && modernHeaderNoMeta.body?.error?.code === ERR.headerMismatch, modernHeaderNoMeta.body);
