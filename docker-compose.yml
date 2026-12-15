@@ -104,6 +104,13 @@ services:
       # (Secure in production). Set to false in .env while the site is HTTP-only,
       # otherwise the browser drops the session cookie and nobody can log in.
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE-}
+      # Remote MCP endpoint (/api/mcp, app/api/mcp/route.ts). MCP_ALLOWED_ORIGINS:
+      # comma-separated origins accepted when a request sends an Origin header
+      # (desktop clients send none); empty rejects every Origin. MCP_ALLOW_HTTP=1
+      # accepts tokens over plain HTTP while the site is HTTP-only; leave it
+      # unset once HTTPS is live.
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS-}
+      MCP_ALLOW_HTTP: ${MCP_ALLOW_HTTP-}
       # HKEdCity EdConnect SSO. All passed through empty when unset, which leaves
       # the EdCity login button off (lib/edconnect.ts requires the base URL,
       # client id and redirect URI to all be present before offering it). These

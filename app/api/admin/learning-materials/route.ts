@@ -1,22 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import mongoose from "mongoose";
 import { connectDB } from "@/lib/mongodb";
 import { requireAdmin } from "@/lib/admin-auth";
-import { LearningMaterial, MATERIAL_AUDIENCES, type MaterialAudience } from "@/models/LearningMaterial";
+import { LearningMaterial } from "@/models/LearningMaterial";
 import { ALL_SUBJECTS, type Subject } from "@/models/User";
-import { uploadMaterialFile, deleteMaterialFile } from "@/lib/gridfs";
-import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload-limits";
 import { parseLinkUrl, serializeMaterial } from "@/lib/learning-materials";
+import { createFileMaterial, materialFieldError } from "@/lib/learning-materials-server";
 
 export const runtime = "nodejs";
-
-/** The fields a file and a link resource have in common. `null` when they pass. */
-function commonFieldError(subject: string, title: string, audience: string): string | null {
-  if (!ALL_SUBJECTS.includes(subject as Subject)) return "科目無效";
-  if (!title) return "標題不能為空";
-  if (!MATERIAL_AUDIENCES.includes(audience as MaterialAudience)) return "對象無效";
-  return null;
-}
 
 // GET /api/admin/learning-materials?subject=english — list pool resources.
 export async function GET(req: NextRequest) {
@@ -65,7 +55,7 @@ async function createLink(req: NextRequest, userId: string) {
     const description = (body.description ?? "").toString().trim();
     const audience = (body.audience ?? "both").toString().trim();
 
-    const invalid = commonFieldError(subject, title, audience);
+    const invalid = materialFieldError(subject, title, audience);
     if (invalid) {
       return NextResponse.json({ error: invalid }, { status: 400 });
     }
@@ -103,7 +93,6 @@ async function createLink(req: NextRequest, userId: string) {
 
 /** Multipart fields: file, subject, title, description, audience */
 async function createFile(req: NextRequest, userId: string) {
-  let fileId: mongoose.Types.ObjectId | null = null;
   try {
     const form = await req.formData();
 
@@ -113,44 +102,28 @@ async function createFile(req: NextRequest, userId: string) {
     const description = (form.get("description") ?? "").toString().trim();
     const audience = (form.get("audience") ?? "both").toString().trim();
 
-    if (!(file instanceof File) || file.size === 0) {
+    if (!(file instanceof File)) {
       return NextResponse.json({ error: "請選擇要上傳的檔案" }, { status: 400 });
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      return NextResponse.json(
-        { error: `檔案過大（上限 ${MAX_UPLOAD_LABEL}）` },
-        { status: 413 },
-      );
-    }
 
-    const invalid = commonFieldError(subject, title, audience);
-    if (invalid) {
-      return NextResponse.json({ error: invalid }, { status: 400 });
-    }
-
-    await connectDB();
-
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const contentType = file.type || "application/octet-stream";
-    fileId = await uploadMaterialFile(buffer, file.name, contentType);
-
-    const doc = await LearningMaterial.create({
+    // Size, field checks, GridFS write and rollback live in the shared service
+    // (also used by the remote MCP tool upload_html_material).
+    const result = await createFileMaterial({
+      buffer: Buffer.from(await file.arrayBuffer()),
+      filename: file.name,
+      contentType: file.type || "application/octet-stream",
       subject,
       title,
       description,
       audience,
-      kind: "file",
-      fileId,
-      filename: file.name,
-      contentType,
-      size: file.size,
       uploadedBy: userId,
     });
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: result.status });
+    }
 
-    return NextResponse.json(serializeMaterial(doc.toObject()), { status: 201 });
+    return NextResponse.json(result.material, { status: 201 });
   } catch (err) {
-    // Roll back the orphaned GridFS file if metadata creation failed.
-    if (fileId) await deleteMaterialFile(fileId);
     console.error("[admin/learning-materials:POST file]", err);
     return NextResponse.json({ error: "伺服器錯誤" }, { status: 500 });
   }

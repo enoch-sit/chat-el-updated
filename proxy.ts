@@ -122,7 +122,8 @@ export const config = {
      * - _next/static (static files)
      * - _next/image (image optimization)
      * - favicon.ico
+     * - api/mcp (remote MCP endpoint; authenticates its own Bearer tokens; any path starting /api/mcp skips this proxy)
      */
-    "/((?!_next/static|_next/image|favicon.ico|.*\\..*).*)",
+    "/((?!_next/static|_next/image|favicon.ico|api/mcp|.*\\..*).*)",
   ],
 };

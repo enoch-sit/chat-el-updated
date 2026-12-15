@@ -3,57 +3,28 @@ import { connectDB } from "@/lib/mongodb";
 import { getSession } from "@/lib/session";
 import { getSubjectAccess, requireTopicApi } from "@/lib/subject-access";
 import { pickShareableClassIds, shareableClasses } from "@/lib/diagram-sharing";
+import {
+  diagramWriteDenial,
+  saveHtmlContent,
+  type SavedChatMessage,
+} from "@/lib/html-content-server";
 import { HtmlContent } from "@/models/HtmlContent";
 import { User } from "@/models/User";
 
-interface SavedMessagePart {
-  type: "text" | "file";
-  text?: string;
-  url?: string;
-  mediaType?: string;
-  filename?: string;
-}
-
-interface SavedChatMessage {
-  id: string;
-  role: "user" | "assistant" | "system";
-  parts: SavedMessagePart[];
-}
-
-function createToolKey(title: string) {
-  const slug = title
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-
-  return `${slug || "ai-tool"}-${Date.now().toString(36)}`;
-}
-
 export async function POST(req: Request) {
   try {
-    // Saved 圖解 belong to the AI 生成圖解 topic (app/math/diagram).
-    const denied = await requireTopicApi("math", "ai-diagram");
-    if (denied) return denied;
-
-    const session = await getSession();
-    if (!session) {
-      return new Response(JSON.stringify({ error: "未登錄" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    // Only the author of a 圖解 keeps one. A student reaches a teacher's through
-    // the class scope in readScope() and has nothing of their own to save.
-    if (session.role !== "teacher") {
-      return new Response(JSON.stringify({ error: "僅教師可保存圖解" }), {
-        status: 403,
+    // Topic gate plus teacher-only, shared with the remote MCP tool
+    // (lib/html-content-server.ts). The role is read from the database.
+    const access = await getSubjectAccess();
+    const denial = diagramWriteDenial(access);
+    if (denial || !access.ok) {
+      return new Response(JSON.stringify({ error: denial?.message ?? "未登錄" }), {
+        status: denial?.status ?? 401,
         headers: { "Content-Type": "application/json" },
       });
     }
 
-    const { toolKey, title, html, chatMessages, sharedWithStudents } = (await req.json()) as {
+    const body = (await req.json()) as {
       toolKey?: string;
       title?: string;
       html?: string;
@@ -61,42 +32,22 @@ export async function POST(req: Request) {
       sharedWithStudents?: boolean;
     };
 
-    if (!title || !html) {
+    if (!body.title || !body.html) {
       return new Response(JSON.stringify({ error: "title and html are required" }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
       });
     }
 
-    await connectDB();
-
-    const nextToolKey = toolKey?.trim() || createToolKey(title);
-    const setDoc: Record<string, unknown> = {
-      userId: session.userId,
-      toolKey: nextToolKey,
-      title: title.trim(),
-      html,
-      chatMessages: Array.isArray(chatMessages) ? chatMessages : [],
-    };
-    if (typeof sharedWithStudents === "boolean") {
-      setDoc.sharedWithStudents = sharedWithStudents;
-    }
-
-    const doc = await HtmlContent.findOneAndUpdate(
-      { userId: session.userId, toolKey: nextToolKey },
-      {
-        $set: setDoc,
-        $setOnInsert: { sharedWithStudents: false },
-      },
-      { returnDocument: "after", upsert: true }
+    return Response.json(
+      await saveHtmlContent(access.userId, {
+        title: body.title,
+        html: body.html,
+        toolKey: body.toolKey,
+        chatMessages: body.chatMessages,
+        sharedWithStudents: body.sharedWithStudents,
+      }),
     );
-
-    return Response.json({
-      toolKey: doc.toolKey,
-      title: doc.title,
-      sharedWithStudents: !!doc.sharedWithStudents,
-      updatedAt: doc.updatedAt,
-    });
   } catch (error) {
     console.error("[html-content] Error:", error);
     return new Response(

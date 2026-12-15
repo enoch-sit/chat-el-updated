@@ -1,0 +1,64 @@
+import { createMcpServer } from "@/lib/mcp/server";
+import { createMcpHttpHandler } from "@/lib/mcp/http";
+import { HTML_UPLOAD_INSTRUCTIONS, htmlUploadTools, type McpToolContext } from "@/lib/mcp/tools/html-upload";
+import { authenticateMcpRequest, serverToolContext } from "@/lib/mcp/server-backend";
+
+/**
+ * Remote MCP endpoint (Streamable HTTP, protocol 2026-07-28 plus the legacy
+ * `initialize` era). Authenticated by personal access tokens
+ * (`Authorization: Bearer celpat_...`, managed at /account/access-tokens), not
+ * by the session cookie. proxy.ts skips this path (see its matcher), so every
+ * check happens here, in lib/mcp/http.ts.
+ *
+ * Env: MCP_ALLOWED_ORIGINS (comma-separated origins allowed when a request
+ * carries an Origin header; default none), MCP_ALLOW_HTTP (1/true allows plain
+ * HTTP behind nginx in production, for an HTTP-only deployment).
+ */
+
+export const runtime = "nodejs";
+
+const server = createMcpServer<McpToolContext>({
+  serverInfo: { name: "chat-el", version: "0.1.0" },
+  instructions: HTML_UPLOAD_INSTRUCTIONS,
+  // No readLocalFile: the remote server never reads its own filesystem.
+  tools: htmlUploadTools({}),
+  exposeUnexpectedErrors: false,
+  onUnexpectedError: (err, tool) => console.error("[mcp] tool", tool, err),
+});
+
+function allowedOrigins(): string[] {
+  const origins: string[] = [];
+  for (const entry of (process.env.MCP_ALLOWED_ORIGINS ?? "").split(",")) {
+    const value = entry.trim();
+    if (!value) continue;
+    try {
+      origins.push(new URL(value).origin);
+    } catch {
+      // Skip a malformed entry rather than failing every request.
+    }
+  }
+  return origins;
+}
+
+const handler = createMcpHttpHandler({
+  authenticate: authenticateMcpRequest,
+  makeContext: serverToolContext,
+  server,
+  allowedOrigins,
+  requireHttps: () =>
+    process.env.NODE_ENV === "production" && !["1", "true"].includes(process.env.MCP_ALLOW_HTTP ?? ""),
+  maxBodyBytes: 32 * 1024 * 1024,
+  log: { info: console.info, warn: console.warn, error: console.error },
+});
+
+export async function POST(req: Request) {
+  return handler.POST(req);
+}
+
+export async function GET(req: Request) {
+  return handler.GET(req);
+}
+
+export async function DELETE(req: Request) {
+  return handler.DELETE(req);
+}

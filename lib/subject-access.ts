@@ -72,9 +72,18 @@ async function loadSubjectAccess(): Promise<SubjectAccess> {
     };
   }
 
+  return loadSubjectAccessForUser(session.userId);
+}
+
+/**
+ * The database part of the access check, for a known user id. Used by the
+ * cookie path above and by callers that authenticate some other way (the
+ * remote MCP endpoint's access tokens), so both apply the same rules.
+ */
+export async function loadSubjectAccessForUser(userId: string): Promise<SubjectAccess> {
   await connectDB();
 
-  const user = await User.findById(session.userId)
+  const user = await User.findById(userId)
     .select({ role: 1, school: 1, subjects: 1 })
     .lean<UserPermissionDoc | null>();
 
@@ -233,14 +242,25 @@ export async function requireTopicApi(
   subject: Subject,
   topic: string,
 ): Promise<Response | null> {
-  const access = await getSubjectAccess();
+  const denial = topicDenial(await getSubjectAccess(), subject, topic);
+  return denial ? jsonError(denial.message, denial.status) : null;
+}
 
-  if (!access.ok) return jsonError(access.message, access.status);
+/**
+ * Why `access` may not use one topic, or `null` when it may. The same rules
+ * as requireTopicApi, for callers that already hold an access result.
+ */
+export function topicDenial(
+  access: SubjectAccess,
+  subject: Subject,
+  topic: string,
+): { status: 401 | 403; message: string } | null {
+  if (!access.ok) return { status: access.status, message: access.message };
   if (!access.subjects.includes(subject)) {
-    return jsonError("無權存取此科目", 403);
+    return { status: 403, message: "無權存取此科目" };
   }
   if (access.disabledTopics.includes(topicKey(subject, topic))) {
-    return jsonError("此主題未開放", 403);
+    return { status: 403, message: "此主題未開放" };
   }
 
   return null;
