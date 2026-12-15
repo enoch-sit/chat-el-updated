@@ -30,6 +30,7 @@ export const USAGE_TOPICS: TopicMeta[] = [
   { key: "volume", subject: "math", label: "體積" },
   { key: "journey-graph", subject: "math", label: "行程圖" },
   { key: "tool-generator", subject: "math", label: "教學工具生成" },
+  { key: "html-app-math", subject: "math", label: "HTML 應用生成" },
   // 中國語文科
   { key: "chinese-tutor", subject: "chinese", label: "中文導師對話" },
   { key: "lin-zexu", subject: "chinese", label: "林則徐" },
@@ -38,17 +39,21 @@ export const USAGE_TOPICS: TopicMeta[] = [
   { key: "wenyan-translation", subject: "chinese", label: "文言文翻譯" },
   { key: "wenyan-application", subject: "chinese", label: "文言文應用" },
   { key: "wenyan-function-words", subject: "chinese", label: "文言虛詞標註" },
+  { key: "html-app-chinese", subject: "chinese", label: "HTML 應用生成" },
   // English Language
   { key: "english-tutor", subject: "english", label: "English Tutor Chat" },
   { key: "location-direction", subject: "english", label: "Location & Direction" },
   { key: "reading-comprehension", subject: "english", label: "Reading Comprehension" },
   { key: "thank-you-letter", subject: "english", label: "Thank You Letter" },
+  { key: "html-app-english", subject: "english", label: "HTML 應用生成" },
   // 科學科
   { key: "circuit", subject: "science", label: "電路" },
   { key: "aerospace", subject: "science", label: "航天科技" },
+  { key: "html-app-science", subject: "science", label: "HTML 應用生成" },
   // 人文科
   { key: "water-resources", subject: "humanities", label: "水資源" },
   { key: "anti-japanese-war", subject: "humanities", label: "抗日戰爭" },
+  { key: "html-app-humanities", subject: "humanities", label: "HTML 應用生成" },
 ];
 
 export const TOPIC_LABELS: Record<string, string> = Object.fromEntries(
@@ -103,6 +108,8 @@ export function topicFromEndpoint(
       return "volume";
     case "/api/generate-html":
       return "tool-generator";
+    case "/api/custom-tools/generate":
+      return subject ? `html-app-${subject}` : "html-app-math";
     case "/api/chinese-wenyan":
       return "wenyan-translation";
     case "/api/wenyan-application":
