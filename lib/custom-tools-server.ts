@@ -1,7 +1,7 @@
 import "server-only";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/mongodb";
-import { getSubjectAccess } from "@/lib/subject-access";
+import { getSubjectAccess, loadSubjectAccessForUser, type SubjectAccess } from "@/lib/subject-access";
 import {
   CUSTOM_TOOL_COLORS,
   CUSTOM_TOOL_GROUP_MAX,
@@ -47,7 +47,20 @@ export { CUSTOM_TOOLS_TOPIC, jsonError };
 export async function resolveAppViewer(): Promise<
   { ok: true; viewer: AppViewer } | { ok: false; response: Response }
 > {
-  const access = await getSubjectAccess();
+  return appViewerFromAccess(await getSubjectAccess());
+}
+
+/** The viewer for a user id read from the database (the remote MCP token owner). */
+export async function resolveAppViewerForUser(
+  userId: string,
+): Promise<{ ok: true; viewer: AppViewer } | { ok: false; response: Response }> {
+  return appViewerFromAccess(await loadSubjectAccessForUser(userId));
+}
+
+/** An AppViewer from already-loaded subject access, or the 401 / 403 response. */
+export async function appViewerFromAccess(
+  access: SubjectAccess,
+): Promise<{ ok: true; viewer: AppViewer } | { ok: false; response: Response }> {
   if (!access.ok) {
     return {
       ok: false,
