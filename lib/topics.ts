@@ -117,6 +117,13 @@ export const SUBJECT_TOPICS: Record<SubjectValue, TopicDef[]> = {
       labelEn: "Prompts",
       route: "/chinese/prompts",
     },
+    {
+      key: "custom-tools",
+      label: "老師自訂工具",
+      labelEn: "Teacher Tools",
+      route: "/chinese/custom-tools",
+      defaultClosed: true,
+    },
   ],
   english: [
     {
@@ -155,6 +162,13 @@ export const SUBJECT_TOPICS: Record<SubjectValue, TopicDef[]> = {
       labelEn: "Prompts",
       route: "/english/prompts",
     },
+    {
+      key: "custom-tools",
+      label: "Teacher Tools",
+      labelEn: "Teacher Tools",
+      route: "/english/custom-tools",
+      defaultClosed: true,
+    },
   ],
   science: [
     {
@@ -187,6 +201,13 @@ export const SUBJECT_TOPICS: Record<SubjectValue, TopicDef[]> = {
       labelEn: "Prompts",
       route: "/science/prompts",
     },
+    {
+      key: "custom-tools",
+      label: "老師自訂工具",
+      labelEn: "Teacher Tools",
+      route: "/science/custom-tools",
+      defaultClosed: true,
+    },
   ],
   humanities: [
     {
@@ -218,6 +239,13 @@ export const SUBJECT_TOPICS: Record<SubjectValue, TopicDef[]> = {
       label: "提示詞",
       labelEn: "Prompts",
       route: "/humanities/prompts",
+    },
+    {
+      key: "custom-tools",
+      label: "老師自訂工具",
+      labelEn: "Teacher Tools",
+      route: "/humanities/custom-tools",
+      defaultClosed: true,
     },
   ],
 };

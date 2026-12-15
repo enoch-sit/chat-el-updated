@@ -1,85 +1,72 @@
 import {
-  customToolsAccess,
   jsonError,
+  loadAppForViewer,
   parseToolFields,
-  parseToolId,
-  readScope,
+  resolveAppViewer,
   toItem,
+  type LeanTool,
 } from "@/lib/custom-tools-server";
 import { CustomTool } from "@/models/CustomTool";
 
 type Context = { params: Promise<{ id: string }> };
 
-/** GET /api/custom-tools/[id]: one tool with its HTML, within the caller's scope. */
+/** GET /api/custom-tools/[id]: one app with its HTML and the caller's permissions. */
 export async function GET(_req: Request, { params }: Context) {
   try {
-    const access = await customToolsAccess();
-    if (!access.ok) return access.response;
-
-    const id = parseToolId((await params).id);
-    if (!id) return jsonError("Not found", 404);
-
-    const scope = await readScope(access.role, access.userId);
-    const doc = await CustomTool.findOne({ ...scope, _id: id }).lean();
-    if (!doc) return jsonError("Not found", 404);
-
-    return Response.json({ item: toItem(doc) });
+    const resolved = await resolveAppViewer();
+    if (!resolved.ok) return resolved.response;
+    const loaded = await loadAppForViewer(resolved.viewer, (await params).id);
+    if (!loaded.ok) return loaded.response;
+    return Response.json({ item: toItem(loaded.doc, loaded.perms, loaded.source, loaded.owner) });
   } catch (error) {
     console.error("[custom-tools/id] GET error:", error);
-    return jsonError(error instanceof Error ? error.message : "Unknown error", 500);
+    return jsonError("Internal error", 500, "internal");
   }
 }
 
 /**
  * PATCH /api/custom-tools/[id]: edit name, 簡介, group, icon, colour or HTML.
- * Scoped to the author, so a teacher can only change their own tools. Sharing
- * has its own endpoint (./share) because it needs the class list.
+ * Needs `canEdit` (the creator or an admin). The subject cannot change.
+ * Sharing and assignments have their own endpoints (./share, ./assignments).
  */
 export async function PATCH(req: Request, { params }: Context) {
   try {
-    const access = await customToolsAccess();
-    if (!access.ok) return access.response;
-    if (access.role !== "teacher") return jsonError("僅教師可修改工具", 403);
-
-    const id = parseToolId((await params).id);
-    if (!id) return jsonError("Not found", 404);
-
+    const resolved = await resolveAppViewer();
+    if (!resolved.ok) return resolved.response;
+    const loaded = await loadAppForViewer(resolved.viewer, (await params).id);
+    if (!loaded.ok) return loaded.response;
+    if (!loaded.perms.canEdit) return jsonError("無權修改此應用", 403, "forbidden");
     const parsed = parseToolFields(await req.json().catch(() => null), true);
-    if (!parsed.ok) return jsonError(parsed.error, 400);
-
-    const doc = await CustomTool.findOneAndUpdate(
-      { _id: id, userId: access.userId },
+    if (!parsed.ok) return jsonError(parsed.error, 400, "validation");
+    const doc = await CustomTool.findByIdAndUpdate(
+      loaded.doc._id,
       { $set: parsed.value },
       { returnDocument: "after" },
-    ).lean();
-    if (!doc) return jsonError("Not found", 404);
-
-    return Response.json({ item: toItem(doc) });
+    ).lean<LeanTool | null>();
+    if (!doc) return jsonError("Not found", 404, "not_found");
+    return Response.json({ item: toItem(doc, loaded.perms, loaded.source, loaded.owner) });
   } catch (error) {
     console.error("[custom-tools/id] PATCH error:", error);
-    return jsonError(error instanceof Error ? error.message : "Unknown error", 500);
+    return jsonError("Internal error", 500, "internal");
   }
 }
 
 /**
- * DELETE /api/custom-tools/[id]. Author only. Deleting a shared tool also
- * withdraws it from pupils: their next load returns 404.
+ * DELETE /api/custom-tools/[id]. Needs `canDelete`. Deleting a shared or
+ * assigned app also withdraws it from its audience: their next load is 404.
  */
 export async function DELETE(_req: Request, { params }: Context) {
   try {
-    const access = await customToolsAccess();
-    if (!access.ok) return access.response;
-    if (access.role !== "teacher") return jsonError("僅教師可刪除工具", 403);
-
-    const id = parseToolId((await params).id);
-    if (!id) return jsonError("Not found", 404);
-
-    const doc = await CustomTool.findOneAndDelete({ _id: id, userId: access.userId });
-    if (!doc) return jsonError("Not found", 404);
-
+    const resolved = await resolveAppViewer();
+    if (!resolved.ok) return resolved.response;
+    const loaded = await loadAppForViewer(resolved.viewer, (await params).id);
+    if (!loaded.ok) return loaded.response;
+    if (!loaded.perms.canDelete) return jsonError("無權刪除此應用", 403, "forbidden");
+    const doc = await CustomTool.findByIdAndDelete(loaded.doc._id);
+    if (!doc) return jsonError("Not found", 404, "not_found");
     return Response.json({ id: String(doc._id), deleted: true });
   } catch (error) {
     console.error("[custom-tools/id] DELETE error:", error);
-    return jsonError(error instanceof Error ? error.message : "Unknown error", 500);
+    return jsonError("Internal error", 500, "internal");
   }
 }

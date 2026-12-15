@@ -1,8 +1,64 @@
-// Shared rules for 數學科「老師自訂工具」(math topic `custom-tools`).
+// Shared rules for 「老師自訂工具」(topic `custom-tools` in every subject).
 //
 // Client-safe: the editor uses these to build its pickers and to check sizes
 // before uploading, and the API uses the same values to validate what it is
 // sent. Do NOT import mongoose or anything server-only here.
+
+import { SUBJECTS, type SubjectValue } from "@/lib/subjects";
+
+/** Topic key of 老師自訂工具 under every subject (see lib/topics.ts). */
+export const CUSTOM_TOOLS_TOPIC = "custom-tools";
+
+export type AppAudienceRole = "teacher" | "student";
+export type AppTargetKind = "user" | "class" | "school";
+
+/** What the caller may do with one app, computed by lib/custom-tools-policy.ts. */
+export interface AppPermissions {
+  canRead: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  canShare: boolean;
+  canAssign: boolean;
+}
+
+/** Why the caller can see an app; the strongest reason wins. */
+export type AppSource = "admin" | "own" | "shared" | "assigned";
+
+/** Stable `code` values in API error bodies, for programmatic clients. */
+export type ApiErrorCode =
+  | "unauthorized"
+  | "forbidden"
+  | "topic_closed"
+  | "invalid_subject"
+  | "not_found"
+  | "validation"
+  | "too_large"
+  | "generation_failed"
+  | "internal";
+
+/** A JSON error response with body `{ error, code }`. */
+export function jsonError(message: string, status: number, code?: ApiErrorCode): Response {
+  return new Response(JSON.stringify({ error: message, code }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/**
+ * Read a `subject` query/body value. Absent or empty means `fallback` (math,
+ * for clients written before subjects existed); `"all"` is accepted only where
+ * `allowAll` is set.
+ */
+export function parseSubjectParam(
+  value: unknown,
+  opts: { allowAll: boolean; fallback: SubjectValue },
+): { ok: true; subject: SubjectValue | "all" } | { ok: false } {
+  if (value === null || value === undefined || value === "") return { ok: true, subject: opts.fallback };
+  if (typeof value !== "string") return { ok: false };
+  if (value === "all") return opts.allowAll ? { ok: true, subject: "all" } : { ok: false };
+  const match = SUBJECTS.find((s) => s.value === value);
+  return match ? { ok: true, subject: match.value } : { ok: false };
+}
 
 /** Icons a teacher can pick, by key into `toolIconMap` (contexts/ToolboxContext). */
 export const CUSTOM_TOOL_ICONS = [
@@ -56,6 +112,7 @@ export const CUSTOM_TOOL_HTML_MAX_LABEL = "5MB";
 /** What the list endpoint returns per tool: everything except the HTML. */
 export interface CustomToolSummary {
   id: string;
+  subject: SubjectValue;
   title: string;
   sub: string;
   /** Teacher-defined group name; empty means 未分類. */
@@ -63,6 +120,16 @@ export interface CustomToolSummary {
   icon: string;
   iconBg: string;
   sharedWithStudents: boolean;
+  sharedWithColleagues: boolean;
+  /** The creator's user id. */
+  ownerId: string;
+  ownerName: string;
+  /** Admins only: the creator's school name. */
+  ownerSchoolName?: string;
+  source: AppSource;
+  permissions: AppPermissions;
+  /** Admins only: how many assignment targets the app has. */
+  assignmentCount?: number;
   updatedAt: string;
 }
 

@@ -14,6 +14,7 @@
     "create-user": "tsx scripts/create-user.ts",
     "update-user-subjects": "tsx scripts/update-user-subjects.ts",
     "backfill:token-usage": "tsx scripts/backfill-token-usage.ts",
+    "backfill:custom-tool-subject": "tsx scripts/backfill-custom-tool-subject.ts",
     "migrate:student-data-access": "tsx scripts/migrate-student-data-access.ts",
     "migrate:material-templates": "tsx scripts/migrate-material-templates.ts",
     "upload:html": "tsx scripts/upload-html.ts",

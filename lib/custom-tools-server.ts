@@ -1,7 +1,7 @@
 import "server-only";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/mongodb";
-import { getSubjectAccess, requireTopicApi } from "@/lib/subject-access";
+import { getSubjectAccess } from "@/lib/subject-access";
 import {
   CUSTOM_TOOL_COLORS,
   CUSTOM_TOOL_GROUP_MAX,
@@ -10,113 +10,257 @@ import {
   CUSTOM_TOOL_ICONS,
   CUSTOM_TOOL_SUB_MAX,
   CUSTOM_TOOL_TITLE_MAX,
+  CUSTOM_TOOLS_TOPIC,
+  jsonError,
+  parseSubjectParam,
   utf8ByteLength,
+  type AppAudienceRole,
+  type AppPermissions,
+  type AppSource,
+  type AppTargetKind,
   type CustomToolItem,
   type CustomToolSummary,
 } from "@/lib/custom-tools";
-import type { ICustomTool } from "@/models/CustomTool";
-import { User } from "@/models/User";
-import type { UserRole } from "@/models/User";
+import {
+  accessSource,
+  parseAssignmentsInput,
+  permissionsFor,
+  subjectGateOpen,
+  type AppRecord,
+  type AppViewer,
+} from "@/lib/custom-tools-policy";
+import type { SubjectValue } from "@/lib/subjects";
+import { CustomTool } from "@/models/CustomTool";
+import { User, type UserRole } from "@/models/User";
+import { Class } from "@/models/Class";
+import { School } from "@/models/School";
 
-export const CUSTOM_TOOLS_TOPIC = "custom-tools";
-
-export function jsonError(message: string, status: number): Response {
-  return new Response(JSON.stringify({ error: message }), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
+export { CUSTOM_TOOLS_TOPIC, jsonError };
 
 /**
- * The topic gate plus the caller's identity, for every /api/custom-tools
- * handler. Role and id come from getSubjectAccess, which reads the database, so
- * a role change in 用戶管理 applies at once instead of when the cookie expires.
+ * The caller for every /api/custom-tools handler. Role, school, subjects and
+ * topics come from getSubjectAccess, which reads the database, so a change in
+ * 用戶管理 or 學校管理 applies at once instead of when the cookie expires.
+ * There is no topic gate here: which subject applies depends on the request
+ * (or on the app), and the policy checks it.
  */
-export async function customToolsAccess(): Promise<
-  { ok: true; userId: string; role: UserRole } | { ok: false; response: Response }
+export async function resolveAppViewer(): Promise<
+  { ok: true; viewer: AppViewer } | { ok: false; response: Response }
 > {
-  const denied = await requireTopicApi("math", CUSTOM_TOOLS_TOPIC);
-  if (denied) return { ok: false, response: denied };
   const access = await getSubjectAccess();
-  if (!access.ok) return { ok: false, response: jsonError(access.message, access.status) };
+  if (!access.ok) {
+    return {
+      ok: false,
+      response: jsonError(access.message, access.status, access.status === 401 ? "unauthorized" : "forbidden"),
+    };
+  }
   await connectDB();
-  return { ok: true, userId: access.userId, role: access.role };
-}
-
-/**
- * What a pupil may open: a shared tool aimed at one of their classes, written
- * by a teacher who is at the pupil's school *now*. The school check stops a
- * teacher who moved school from keeping an audience at the old one; the chosen
- * classes were checked against the author's school when the tool was shared.
- *
- * `$in: []` matches nothing, which is the safe answer for a pupil with no
- * school or no class.
- */
-async function studentToolScope(studentId: string): Promise<Record<string, unknown>> {
-  const nothing = { sharedWithStudents: true, userId: { $in: [] } };
-  const student = await User.findById(studentId)
-    .select({ school: 1, classes: 1 })
-    .lean<{ school: mongoose.Types.ObjectId | null; classes?: mongoose.Types.ObjectId[] } | null>();
-  const classIds = student?.classes ?? [];
-  if (!student?.school || classIds.length === 0) return nothing;
-
-  const teachers = await User.find({ role: "teacher", school: student.school })
-    .select({ _id: 1 })
-    .lean<{ _id: mongoose.Types.ObjectId }[]>();
-
+  let classIds: string[] = [];
+  if (access.role !== "admin") {
+    const user = await User.findById(access.userId)
+      .select({ classes: 1 })
+      .lean<{ classes?: mongoose.Types.ObjectId[] } | null>();
+    classIds = (user?.classes ?? []).map(String);
+  }
   return {
-    sharedWithStudents: true,
-    sharedClassIds: { $in: classIds },
-    userId: { $in: teachers.map((t) => String(t._id)) },
+    ok: true,
+    viewer: {
+      userId: access.userId,
+      role: access.role,
+      schoolId: access.schoolId,
+      classIds,
+      subjects: access.subjects,
+      disabledTopics: access.disabledTopics,
+    },
   };
 }
 
+/** `parseSubjectParam` with the 400 response for an unknown subject. */
+export function subjectFromRequest(
+  value: unknown,
+  opts: { allowAll: boolean; fallback: SubjectValue },
+): { ok: true; subject: SubjectValue | "all" } | { ok: false; response: Response } {
+  const parsed = parseSubjectParam(value, opts);
+  if (!parsed.ok) return { ok: false, response: jsonError("科目無效", 400, "invalid_subject") };
+  return parsed;
+}
+
+/** The 403 for a closed subject gate, or null when it is open. */
+export function gateDenied(viewer: AppViewer, subject: SubjectValue): Response | null {
+  if (subjectGateOpen(viewer, subject)) return null;
+  if (!viewer.subjects.includes(subject)) return jsonError("無權存取此科目", 403, "topic_closed");
+  return jsonError("此主題未開放", 403, "topic_closed");
+}
+
 /**
- * Which tools the caller may read:
- *  - teacher → only their own (other teachers at the school never see them)
- *  - student → see studentToolScope()
- *  - admin   → every shared one; admins hold no class, so the pupil rule would
- *              show them nothing
+ * Teachers at the school *now*: whose creator shares reach this school. A
+ * teacher who moved school drops out, which keeps today's rule that they lose
+ * their old audience.
  */
-export async function readScope(role: UserRole, userId: string): Promise<Record<string, unknown>> {
-  if (role === "teacher") return { userId };
-  if (role === "admin") return { sharedWithStudents: true };
-  return studentToolScope(userId);
+export async function colleagueTeacherIds(schoolId: string | null): Promise<string[]> {
+  if (!schoolId) return [];
+  const teachers = await User.find({ role: "teacher", school: schoolId })
+    .select({ _id: 1 })
+    .lean<{ _id: mongoose.Types.ObjectId }[]>();
+  return teachers.map((t) => String(t._id));
+}
+
+export interface OwnerInfo {
+  name: string;
+  role: UserRole | null;
+  schoolId: string | null;
+  /** The creator's school while they are a teacher, else null (see AppRecord). */
+  authorSchoolId: string | null;
+  /** Filled only when asked for (admin views). */
+  schoolName?: string;
+}
+
+const UNKNOWN_OWNER: OwnerInfo = { name: "未知用戶", role: null, schoolId: null, authorSchoolId: null };
+
+/** Creator details for a set of apps, in one User query (plus one School query for admins). */
+export async function loadOwners(
+  userIds: string[],
+  opts: { withSchoolNames: boolean },
+): Promise<Map<string, OwnerInfo>> {
+  const ids = [...new Set(userIds)].filter((id) => mongoose.isValidObjectId(id));
+  const owners = new Map<string, OwnerInfo>();
+  if (ids.length === 0) return owners;
+  const users = await User.find({ _id: { $in: ids } })
+    .select({ displayName: 1, role: 1, school: 1 })
+    .lean<{ _id: mongoose.Types.ObjectId; displayName?: string; role: UserRole; school: mongoose.Types.ObjectId | null }[]>();
+  let schoolNames = new Map<string, string>();
+  if (opts.withSchoolNames) {
+    const schoolIds = [...new Set(users.filter((u) => u.school).map((u) => String(u.school)))];
+    if (schoolIds.length > 0) {
+      const schools = await School.find({ _id: { $in: schoolIds } })
+        .select({ name: 1 })
+        .lean<{ _id: mongoose.Types.ObjectId; name: string }[]>();
+      schoolNames = new Map(schools.map((s) => [String(s._id), s.name]));
+    }
+  }
+  for (const u of users) {
+    const schoolId = u.school ? String(u.school) : null;
+    owners.set(String(u._id), {
+      name: u.displayName ?? "",
+      role: u.role,
+      schoolId,
+      authorSchoolId: u.role === "teacher" ? schoolId : null,
+      ...(opts.withSchoolNames ? { schoolName: schoolId ? (schoolNames.get(schoolId) ?? "") : "" } : {}),
+    });
+  }
+  return owners;
+}
+
+export function ownerOf(owners: Map<string, OwnerInfo>, userId: string): OwnerInfo {
+  return owners.get(userId) ?? UNKNOWN_OWNER;
 }
 
 export function parseToolId(id: string): mongoose.Types.ObjectId | null {
   return mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : null;
 }
 
-type LeanTool = Pick<
-  ICustomTool,
-  "title" | "sub" | "group" | "icon" | "iconBg" | "sharedWithStudents" | "updatedAt"
-> & { _id: mongoose.Types.ObjectId; html?: string };
+/** A CustomTool as read with `.lean()`: defaults are not applied. */
+export interface LeanTool {
+  _id: mongoose.Types.ObjectId;
+  userId: string;
+  subject?: SubjectValue;
+  title: string;
+  sub?: string;
+  group?: string;
+  icon: string;
+  iconBg: string;
+  html?: string;
+  sharedWithStudents?: boolean;
+  sharedClassIds?: mongoose.Types.ObjectId[];
+  sharedWithColleagues?: boolean;
+  assignments?: { kind: AppTargetKind; id: mongoose.Types.ObjectId; roles: AppAudienceRole[] }[];
+  updatedAt: Date;
+}
 
-export function toSummary(doc: LeanTool): CustomToolSummary {
+export function toAppRecord(doc: LeanTool, owner: OwnerInfo): AppRecord {
+  return {
+    subject: doc.subject,
+    userId: doc.userId,
+    authorSchoolId: owner.authorSchoolId,
+    sharedWithStudents: !!doc.sharedWithStudents,
+    sharedClassIds: (doc.sharedClassIds ?? []).map(String),
+    sharedWithColleagues: !!doc.sharedWithColleagues,
+    assignments: (doc.assignments ?? []).map((a) => ({ kind: a.kind, id: String(a.id), roles: a.roles ?? [] })),
+  };
+}
+
+/**
+ * One app the caller may read, with what they may do to it. An unreadable or
+ * missing app is the same 404, so its existence is not revealed.
+ */
+export async function loadAppForViewer(
+  viewer: AppViewer,
+  rawId: string,
+): Promise<
+  | { ok: true; doc: LeanTool; perms: AppPermissions; source: AppSource; owner: OwnerInfo }
+  | { ok: false; response: Response }
+> {
+  const notFound = { ok: false as const, response: jsonError("Not found", 404, "not_found") };
+  const id = parseToolId(rawId);
+  if (!id) return notFound;
+  const doc = await CustomTool.findById(id).lean<LeanTool | null>();
+  if (!doc) return notFound;
+  const owners = await loadOwners([doc.userId], { withSchoolNames: viewer.role === "admin" });
+  const owner = ownerOf(owners, doc.userId);
+  const record = toAppRecord(doc, owner);
+  const perms = permissionsFor(viewer, record);
+  const source = accessSource(viewer, record);
+  if (!perms.canRead || !source) return notFound;
+  return { ok: true, doc, perms, source, owner };
+}
+
+export function toSummary(
+  doc: LeanTool,
+  perms: AppPermissions,
+  source: AppSource,
+  owner: OwnerInfo,
+): CustomToolSummary {
   return {
     id: String(doc._id),
+    subject: doc.subject ?? "math",
     title: doc.title,
     sub: doc.sub ?? "",
     group: doc.group ?? "",
     icon: doc.icon,
     iconBg: doc.iconBg,
     sharedWithStudents: !!doc.sharedWithStudents,
+    sharedWithColleagues: !!doc.sharedWithColleagues,
+    ownerId: doc.userId,
+    ownerName: owner.name,
+    ...(owner.schoolName !== undefined ? { ownerSchoolName: owner.schoolName } : {}),
+    source,
+    permissions: perms,
+    ...(perms.canAssign ? { assignmentCount: (doc.assignments ?? []).length } : {}),
     updatedAt: new Date(doc.updatedAt).toISOString(),
   };
 }
 
-export function toItem(doc: LeanTool): CustomToolItem {
-  return { ...toSummary(doc), html: doc.html ?? "" };
+export function toItem(
+  doc: LeanTool,
+  perms: AppPermissions,
+  source: AppSource,
+  owner: OwnerInfo,
+): CustomToolItem {
+  return { ...toSummary(doc, perms, source, owner), html: doc.html ?? "" };
 }
 
 export const SUMMARY_FIELDS = {
+  subject: 1,
+  userId: 1,
   title: 1,
   sub: 1,
   group: 1,
   icon: 1,
   iconBg: 1,
   sharedWithStudents: 1,
+  sharedClassIds: 1,
+  sharedWithColleagues: 1,
+  assignments: 1,
   updatedAt: 1,
 } as const;
 
@@ -133,7 +277,7 @@ export interface ToolFields {
  * Validate the editable fields of a tool. With `partial`, absent fields are
  * left out of the result (for PATCH); otherwise title and html are required.
  * Icon and colour must come from the fixed lists, because both end up in the
- * sidebar's markup.
+ * sidebar's markup. The subject is fixed at create time, so PATCH refuses it.
  */
 export function parseToolFields(
   body: unknown,
@@ -141,6 +285,7 @@ export function parseToolFields(
 ): { ok: true; value: Partial<ToolFields> } | { ok: false; error: string } {
   if (!body || typeof body !== "object") return { ok: false, error: "請求格式錯誤" };
   const input = body as Record<string, unknown>;
+  if (partial && input.subject !== undefined) return { ok: false, error: "科目不可更改" };
   const value: Partial<ToolFields> = {};
 
   const text = (key: keyof ToolFields, max: number, required: boolean): string | null => {
@@ -192,4 +337,43 @@ export function parseToolFields(
   }
 
   return { ok: true, value };
+}
+
+export interface StoredAssignment {
+  kind: AppTargetKind;
+  id: mongoose.Types.ObjectId;
+  roles: AppAudienceRole[];
+}
+
+/**
+ * `parseAssignmentsInput` plus an existence check: one `find` per kind, and
+ * any id with no matching User / Class / School is listed in `invalid`.
+ */
+export async function parseAssignments(
+  input: unknown,
+): Promise<
+  { ok: true; value: StoredAssignment[] } | { ok: false; error: string; invalid: { kind: string; id: string }[] }
+> {
+  const parsed = parseAssignmentsInput(input);
+  if (!parsed.ok) return parsed;
+  type IdDoc = { _id: mongoose.Types.ObjectId };
+  const find = (kind: AppTargetKind, ids: string[]): Promise<IdDoc[]> => {
+    const filter = { _id: { $in: ids } };
+    if (kind === "user") return User.find(filter).select({ _id: 1 }).lean<IdDoc[]>().exec();
+    if (kind === "class") return Class.find(filter).select({ _id: 1 }).lean<IdDoc[]>().exec();
+    return School.find(filter).select({ _id: 1 }).lean<IdDoc[]>().exec();
+  };
+  const invalid: { kind: string; id: string }[] = [];
+  for (const kind of ["user", "class", "school"] as const) {
+    const ids = parsed.value.filter((a) => a.kind === kind).map((a) => a.id);
+    if (ids.length === 0) continue;
+    const found = await find(kind, ids);
+    const existing = new Set(found.map((d) => String(d._id)));
+    for (const id of ids) if (!existing.has(id)) invalid.push({ kind, id });
+  }
+  if (invalid.length > 0) return { ok: false, error: "部分指派對象不存在", invalid };
+  return {
+    ok: true,
+    value: parsed.value.map((a) => ({ kind: a.kind, id: new mongoose.Types.ObjectId(a.id), roles: a.roles })),
+  };
 }
