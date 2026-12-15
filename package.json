@@ -22,7 +22,8 @@
     "mcp:html-upload": "tsx scripts/mcp-html-upload.ts",
     "test:mcp-stdio": "tsx scripts/test-mcp-html-upload.ts",
     "test:mcp-http": "tsx scripts/test-mcp-http.ts",
-    "test:mcp-html-apps": "tsx scripts/test-mcp-html-apps-stdio.ts && tsx scripts/test-mcp-html-apps-http.ts"
+    "test:mcp-html-apps": "tsx scripts/test-mcp-html-apps-stdio.ts && tsx scripts/test-mcp-html-apps-http.ts",
+    "test:cli-html-apps": "tsx scripts/test-cli-html-apps.ts"
   },
   "dependencies": {
     "@ai-sdk/azure": "^3.0.42",
