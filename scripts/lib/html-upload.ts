@@ -29,20 +29,20 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { ToolError } from "../../lib/mcp/protocol";
+import { MATERIAL_AUDIENCES, normalizeHtml, type MaterialAudience } from "../../lib/mcp/tools/html-upload";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "../../lib/upload-limits";
 
 export type UploadTarget = "diagram" | "material";
 
-export const MATERIAL_AUDIENCES = ["teacher", "student", "both"] as const;
+export { MATERIAL_AUDIENCES };
 
 const HTML_EXTENSIONS = [".html", ".htm"];
 
-export class UploadError extends Error {
-  constructor(
-    message: string,
-    readonly status?: number,
-  ) {
-    super(message);
+/** A ToolError, so the MCP core reports it as an isError result with its HTTP status. */
+export class UploadError extends ToolError {
+  constructor(message: string, status?: number) {
+    super(message, status);
     this.name = "UploadError";
   }
 }
@@ -145,15 +145,14 @@ export function loadHtml(source: HtmlSource): LoadedHtml {
     throw new UploadError("Give a file path or html to upload.");
   }
 
-  if (bytes.length === 0) throw new UploadError("The HTML is empty.");
-  if (bytes.length > MAX_UPLOAD_BYTES) {
-    throw new UploadError(`HTML is larger than the ${MAX_UPLOAD_LABEL} upload limit.`, 413);
+  try {
+    const normalized = normalizeHtml(bytes, filename);
+    return { html: normalized.html, bytes, filename: normalized.filename };
+  } catch (err) {
+    // Keep the CLI's `instanceof UploadError` checks working.
+    if (err instanceof ToolError && !(err instanceof UploadError)) throw new UploadError(err.message, err.status);
+    throw err;
   }
-  if (!HTML_EXTENSIONS.includes(path.extname(filename).toLowerCase())) {
-    filename += ".html";
-  }
-
-  return { html: bytes.toString("utf8"), bytes, filename };
 }
 
 function sessionCookieFrom(res: Response): string | null {
@@ -244,9 +243,17 @@ export async function uploadDiagram(config: ClientConfig, input: DiagramUpload):
   const title = input.title?.trim();
   if (!title) throw new UploadError("A title is required.");
   const { html } = loadHtml(input.source);
+  return postDiagram(config, { title, html, toolKey: input.toolKey });
+}
+
+/** POST an already validated page to /api/html-content with the user's session. */
+export async function postDiagram(
+  config: ClientConfig,
+  input: { title: string; html: string; toolKey?: string },
+): Promise<DiagramResult> {
   const cookie = await getSessionCookie(config);
 
-  const body: Record<string, unknown> = { title, html };
+  const body: Record<string, unknown> = { title: input.title, html: input.html };
   if (input.toolKey?.trim()) body.toolKey = input.toolKey.trim();
 
   const res = await send(
@@ -282,15 +289,37 @@ export async function uploadMaterial(
   }
 
   const { bytes, filename } = loadHtml(input.source);
+  return postMaterial(config, {
+    title,
+    subject,
+    audience: audience as MaterialAudience,
+    description: input.description?.trim() ?? "",
+    filename,
+    bytes,
+  });
+}
+
+/** POST an already validated page to /api/admin/learning-materials with the user's session. */
+export async function postMaterial(
+  config: ClientConfig,
+  input: {
+    title: string;
+    subject: string;
+    audience: MaterialAudience;
+    description: string;
+    filename: string;
+    bytes: Uint8Array;
+  },
+): Promise<Record<string, unknown>> {
   const cookie = await getSessionCookie(config);
 
   // Same multipart fields the admin page sends; the route validates them again.
   const form = new FormData();
-  form.set("file", new Blob([new Uint8Array(bytes)], { type: "text/html" }), filename);
-  form.set("subject", subject);
-  form.set("title", title);
-  form.set("description", input.description?.trim() ?? "");
-  form.set("audience", audience);
+  form.set("file", new Blob([new Uint8Array(input.bytes)], { type: "text/html" }), input.filename);
+  form.set("subject", input.subject);
+  form.set("title", input.title);
+  form.set("description", input.description);
+  form.set("audience", input.audience);
 
   const res = await send(config, "/api/admin/learning-materials", { method: "POST", body: form }, cookie);
   if (!res.ok) throw new UploadError(await errorMessage(res), res.status);

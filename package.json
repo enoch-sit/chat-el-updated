@@ -17,7 +17,9 @@
     "migrate:student-data-access": "tsx scripts/migrate-student-data-access.ts",
     "migrate:material-templates": "tsx scripts/migrate-material-templates.ts",
     "upload:html": "tsx scripts/upload-html.ts",
-    "mcp:html-upload": "tsx scripts/mcp-html-upload.ts"
+    "mcp:html-upload": "tsx scripts/mcp-html-upload.ts",
+    "test:mcp-stdio": "tsx scripts/test-mcp-html-upload.ts",
+    "test:mcp-http": "tsx scripts/test-mcp-http.ts"
   },
   "dependencies": {
     "@ai-sdk/azure": "^3.0.42",
