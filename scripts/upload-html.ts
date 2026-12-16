@@ -14,6 +14,11 @@
  *             decides access for the signed-in account; this file has no
  *             role, school or subject rules.
  *
+ * Token mode: with CHAT_EL_MCP_TOKEN set, every command (including upload) is
+ * one tools/call to /api/mcp with the bearer token (scripts/lib/mcp-remote.ts);
+ * --file is read locally and sent as html. The token is never printed; dry
+ * runs show its 12-character prefix.
+ *
  * Usage (from the project root, with `npm run dev` running):
  *
  *   npm run upload:html -- upload --target diagram --file ./page.html --title "分數加法"
@@ -24,11 +29,13 @@
  * The `upload` subcommand is the default, so the older form without it
  * (`npm run upload:html -- --target diagram --file ...`) still works.
  */
+import { forwardingTools } from "../lib/mcp/forward";
 import { ToolError } from "../lib/mcp/protocol";
 import { htmlAppsTools, appsBackend } from "../lib/mcp/tools/html-apps";
 import { SUBJECTS } from "../lib/subjects";
 import { dryRunApiCaller, fetchApiCaller } from "./lib/html-apps";
 import { loadEnv } from "./lib/load-env";
+import { dryRunToolCall, mcpEndpoint, remoteMcpClient, tokenAuthSummary } from "./lib/mcp-remote";
 import {
   MATERIAL_AUDIENCES,
   configFromEnv,
@@ -63,6 +70,15 @@ every app and assign apps to users, classes or schools; the creator of an app
 can edit, delete and share it with their own classes and colleagues; teachers
 can create apps in a subject only when its 老師自訂工具 topic is open for them.
 List and get results show your permissions and why you can see the app.
+
+Commands by role (the account's role decides which tools the server offers):
+  student  subjects, list, get
+  teacher  also create, generate, update, delete, share and
+           upload --target diagram
+  admin    everything except upload --target diagram (also assign and
+           upload --target material)
+A command your role cannot use fails with "Tool not available for your
+account" (token mode) or HTTP 403 (cookie mode).
 
 upload options:
   --target <diagram|material>  (required) where to save the page
@@ -108,6 +124,9 @@ General options:
 
 Environment (real env, or .env.development.local / .env.local / .env):
   CHAT_EL_BASE_URL        default http://localhost:3000
+  CHAT_EL_MCP_TOKEN       personal access token from /account/access-tokens;
+                          when set, every command goes to /api/mcp (takes
+                          precedence over CHAT_EL_SESSION and username/password)
   CHAT_EL_SESSION         session cookie value, or
   CHAT_EL_USERNAME / CHAT_EL_PASSWORD   a local account
   CHAT_EL_ALLOW_REMOTE=1  allow a non-localhost https server
@@ -208,6 +227,7 @@ async function readStdin(): Promise<string> {
 }
 
 function authSummary(config: ClientConfig): string | null {
+  if (config.token) return tokenAuthSummary(config);
   if (config.session) return "session cookie from CHAT_EL_SESSION";
   if (config.username && config.password) return "sign in via /api/auth/login with CHAT_EL_USERNAME/CHAT_EL_PASSWORD";
   return null;
@@ -236,6 +256,28 @@ async function upload(values: Record<string, string>, dryRun: boolean, log: (lin
   const source: HtmlSource = file === "-" ? { html: await readStdin(), filename } : { filePath: file, filename };
   const config = configFromEnv();
   log(`Server: ${config.baseUrl}`);
+
+  if (config.token) {
+    // Token mode: one tools/call to /api/mcp; the page is read here and sent as html.
+    const loaded = loadHtml(source);
+    const toolKey = v("toolKey");
+    const tool = target === "diagram" ? "upload_html_diagram" : "upload_html_material";
+    const args: Record<string, unknown> =
+      target === "diagram"
+        ? { title, html: loaded.html, ...(toolKey ? { toolKey } : {}) }
+        : { title, subject, audience, description, filename: loaded.filename, html: loaded.html };
+    if (dryRun) {
+      const request = asObj((await dryRunToolCall(config)(tool, args)).request);
+      log("Dry run: nothing was sent.");
+      log(`  POST ${mcpEndpoint(config)} tools/call ${tool}`);
+      for (const [key, value] of Object.entries(asObj(request.body))) log(`  ${key.padEnd(11)}: ${String(value)}`);
+      log(`  auth       : ${String(request.auth)}`);
+      return { ok: true, dryRun: true, target, request, warnings: [] };
+    }
+    const result = await remoteMcpClient(config).callTool(tool, args);
+    logUpload(target, result, log);
+    return { ok: true, target, result };
+  }
 
   if (dryRun) {
     // Same checks the upload functions run before any request.
@@ -267,10 +309,7 @@ async function upload(values: Record<string, string>, dryRun: boolean, log: (lin
 
   if (target === "diagram") {
     const result = await uploadDiagram(config, { title, source, toolKey: v("toolKey") || undefined });
-    log("Saved 圖解.");
-    log(`  toolKey : ${result.toolKey}`);
-    log(`  title   : ${result.title}`);
-    log(`  shared  : ${result.sharedWithStudents ? "yes" : "no"}`);
+    logUpload(target, { ...result }, log);
     return { ok: true, target, result };
   }
 
@@ -281,25 +320,34 @@ async function upload(values: Record<string, string>, dryRun: boolean, log: (lin
     audience,
     description: description || undefined,
   });
+  logUpload(target, result, log);
+  return { ok: true, target, result };
+}
+
+function logUpload(target: "diagram" | "material", result: Record<string, unknown>, log: (line: string) => void) {
+  if (target === "diagram") {
+    log("Saved 圖解.");
+    log(`  toolKey : ${String(result.toolKey)}`);
+    log(`  title   : ${String(result.title)}`);
+    log(`  shared  : ${result.sharedWithStudents ? "yes" : "no"}`);
+    return;
+  }
   log("Added learning material.");
   for (const key of ["id", "_id", "title", "subject", "audience", "filename", "size"]) {
     if (result[key] !== undefined) log(`  ${key.padEnd(9)}: ${String(result[key])}`);
   }
-  return { ok: true, target, result };
 }
 
 // ---------------------------------------------------------------- subject-app commands
 
+// Only .html/.htm files are read (loadHtml).
+const readLocalFile = (filePath: string) => {
+  const loaded = loadHtml({ filePath });
+  return { bytes: loaded.bytes, filename: loaded.filename };
+};
+
 /** The MCP tool handlers, with local files read the same way as the stdio server. */
-const appTools = new Map(
-  htmlAppsTools({
-    // Only .html/.htm files are read (loadHtml).
-    readLocalFile: (filePath) => {
-      const loaded = loadHtml({ filePath });
-      return { bytes: loaded.bytes, filename: loaded.filename };
-    },
-  }).map((t) => [t.definition.name, t]),
-);
+const appTools = new Map(htmlAppsTools({ readLocalFile }).map((t) => [t.definition.name, t]));
 
 type Values = Record<string, string>;
 
@@ -530,17 +578,28 @@ function logResult(command: string, tool: string, result: Obj, log: (line: strin
 async function appCommand(command: string, values: Values, flags: Set<string>, log: (line: string) => void) {
   const dryRun = flags.has("dry-run");
   const { tool, args } = await appToolCall(command, values, flags);
-  const handler = appTools.get(tool)!;
+  const local = appTools.get(tool)!;
   const config = configFromEnv();
   log(`Server: ${config.baseUrl}`);
-  const htmlApps = appsBackend(dryRun ? dryRunApiCaller(config) : fetchApiCaller(config));
-  const result = (await handler.call(args, { htmlApps })) as Obj;
+  let result: Obj;
+  if (config.token) {
+    // Token mode: the same tool, called on /api/mcp (filePath read here, sent as html).
+    const callTool = dryRun ? dryRunToolCall(config) : remoteMcpClient(config).callTool;
+    const [handler] = forwardingTools([local], callTool, readLocalFile);
+    const unused = appsBackend(async () => {
+      throw new Error("token mode forwards every call to /api/mcp");
+    });
+    result = (await handler.call(args, { htmlApps: unused })) as Obj;
+  } else {
+    const htmlApps = appsBackend(dryRun ? dryRunApiCaller(config) : fetchApiCaller(config));
+    result = (await local.call(args, { htmlApps })) as Obj;
+  }
 
   if (dryRun) {
     const request = asObj(result.request);
     const warnings = request.auth ? [] : ["No credentials: set CHAT_EL_SESSION, or CHAT_EL_USERNAME and CHAT_EL_PASSWORD."];
     log("Dry run: nothing was sent.");
-    log(`  ${String(request.method)} ${String(request.url)}`);
+    log(`  ${String(request.method)} ${String(request.url)}${request.rpc ? ` ${String(request.rpc)}` : ""}`);
     for (const [key, value] of Object.entries(asObj(request.body))) {
       log(`  ${key.padEnd(11)}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
     }

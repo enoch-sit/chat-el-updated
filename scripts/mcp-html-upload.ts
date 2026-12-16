@@ -5,10 +5,22 @@
  * Tools: upload_html_diagram, upload_html_material, and the app tools
  * list_html_app_subjects, list_html_apps, get_html_app, create_html_app,
  * generate_html_app, update_html_app, delete_html_app, get_html_app_sharing,
- * share_html_app, get_html_app_assignments, assign_html_app. The app tools call
- * /api/custom-tools/** with the user's cookie (scripts/lib/html-apps.ts), so
- * the server decides access per account. tools/list shows only the tools of
- * the account's role (lib/mcp/tool-access.ts), read from GET /api/auth/me.
+ * share_html_app, get_html_app_assignments, assign_html_app. tools/list shows
+ * only the tools of the account's role (lib/mcp/tool-access.ts): students the
+ * three read tools (list_html_app_subjects, list_html_apps, get_html_app);
+ * teachers also create/generate/update/delete/share and upload_html_diagram;
+ * admins everything except upload_html_diagram. A hidden tool is refused with
+ * JSON-RPC error -32003.
+ *
+ * Two modes, chosen once at start-up from the environment:
+ *   - token mode (CHAT_EL_MCP_TOKEN set, takes precedence): every tool call is
+ *     forwarded to /api/mcp with the bearer token (scripts/lib/mcp-remote.ts,
+ *     lib/mcp/forward.ts). filePath is read locally and sent as html. The role
+ *     tool set is the remote tools/list.
+ *   - cookie mode (CHAT_EL_SESSION or CHAT_EL_USERNAME/PASSWORD): the app tools
+ *     call /api/custom-tools/** with the user's cookie (scripts/lib/html-apps.ts)
+ *     and the role comes from GET /api/auth/me.
+ * Either way the server decides access per account on every call.
  *
  * The upload logic is shared with the CLI in scripts/lib/html-upload.ts; see
  * that file for auth and server settings.
@@ -39,13 +51,15 @@
  *     "env": { "CHAT_EL_BASE_URL": "http://localhost:3000" }
  *   }
  * On Windows some clients need "command": "npm.cmd".
- * Put CHAT_EL_SESSION or CHAT_EL_USERNAME/CHAT_EL_PASSWORD in .env.local rather
- * than in the client config, so the secret is not in a shared settings file.
+ * Put CHAT_EL_MCP_TOKEN, CHAT_EL_SESSION or CHAT_EL_USERNAME/CHAT_EL_PASSWORD in
+ * .env.local rather than in the client config, so the secret is not in a
+ * shared settings file.
  */
 
 import readline from "node:readline";
 import { ERR, isObject, type JsonRpcId } from "../lib/mcp/protocol";
-import { createMcpServer, type LegacyState } from "../lib/mcp/server";
+import { forwardingTools } from "../lib/mcp/forward";
+import { createMcpServer, type LegacyState, type McpServer, type ToolHandler } from "../lib/mcp/server";
 import { appsBackend } from "../lib/mcp/tools/html-apps";
 import type { McpToolContext } from "../lib/mcp/tools/html-upload";
 import { MCP_INSTRUCTIONS, mcpTools } from "../lib/mcp/tools/index";
@@ -53,29 +67,33 @@ import { roleFilterOptions } from "../lib/mcp/role-filter";
 import { toolsForRole, type McpRole } from "../lib/mcp/tool-access";
 import { fetchApiCaller, fetchRole } from "./lib/html-apps";
 import { loadEnv } from "./lib/load-env";
-import { configFromEnv, loadHtml, postDiagram, postMaterial } from "./lib/html-upload";
+import { configFromEnv, loadHtml, postDiagram, postMaterial, type ClientConfig } from "./lib/html-upload";
+import { remoteMcpClient } from "./lib/mcp-remote";
 
 const SERVER_NAME = "chat-el-html-upload";
 
-const server = createMcpServer<McpToolContext>({
-  serverInfo: { name: SERVER_NAME, version: "0.2.0" },
-  instructions: MCP_INSTRUCTIONS,
-  tools: mcpTools({
-    // Only .html/.htm files are read (loadHtml), so a client cannot be talked
-    // into uploading .env or a key file as a "page".
-    readLocalFile: (filePath) => {
-      const loaded = loadHtml({ filePath });
-      return { bytes: loaded.bytes, filename: loaded.filename };
-    },
-  }),
-  exposeUnexpectedErrors: true,
-  onUnexpectedError: (err) => console.error(`[${SERVER_NAME}]`, err),
-  ...roleFilterOptions,
-});
+// Only .html/.htm files are read (loadHtml), so a client cannot be talked
+// into uploading .env or a key file as a "page".
+const readLocalFile = (filePath: string) => {
+  const loaded = loadHtml({ filePath });
+  return { bytes: loaded.bytes, filename: loaded.filename };
+};
 
-// configFromEnv() is read per call so an edited .env.local or env takes effect
-// without restarting the client, and a bad config is reported as a tool error.
-const context: McpToolContext = {
+function buildServer(tools: ToolHandler<McpToolContext>[]): McpServer<McpToolContext> {
+  return createMcpServer<McpToolContext>({
+    serverInfo: { name: SERVER_NAME, version: "0.3.0" },
+    instructions: MCP_INSTRUCTIONS,
+    tools,
+    exposeUnexpectedErrors: true,
+    onUnexpectedError: (err) => console.error(`[${SERVER_NAME}]`, err),
+    ...roleFilterOptions,
+  });
+}
+
+// Cookie mode. configFromEnv() is read per call so an edited .env.local or env
+// takes effect without restarting the client, and a bad config is reported as
+// a tool error.
+const cookieContext: McpToolContext = {
   htmlUpload: {
     saveDiagram: (input) => postDiagram(configFromEnv(), input),
     addMaterial: (input) => postMaterial(configFromEnv(), input),
@@ -98,6 +116,37 @@ const context: McpToolContext = {
     return toolsForRole(role);
   },
 };
+
+function tokenModeUnused(): never {
+  throw new Error("token mode forwards every call to /api/mcp");
+}
+
+/**
+ * Token mode (CHAT_EL_MCP_TOKEN): every tool call goes to /api/mcp with the
+ * bearer token; filePath is read here and sent as html. The tools listed are
+ * the remote tools/list (the token owner's role), read on every tools/list and
+ * tools/call; on failure all are listed and the endpoint still refuses hidden
+ * tools.
+ */
+function tokenMode(config: ClientConfig): { server: McpServer<McpToolContext>; context: McpToolContext } {
+  const client = remoteMcpClient(config);
+  const tools = forwardingTools(mcpTools({ readLocalFile }), client.callTool, readLocalFile);
+  const context: McpToolContext = {
+    htmlUpload: { saveDiagram: tokenModeUnused, addMaterial: tokenModeUnused },
+    htmlApps: appsBackend(tokenModeUnused),
+    allowedTools: () =>
+      client.listToolNames().catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err);
+        console.error(`[${SERVER_NAME}] remote tools/list failed (${reason}); listing all tools (the server still checks every call)`);
+        return null;
+      }),
+  };
+  return { server: buildServer(tools), context };
+}
+
+/** Decided once in main(), after loadEnv(). */
+let server: McpServer<McpToolContext>;
+let context: McpToolContext;
 
 /** One process, one client: the legacy handshake state lives for the whole process. */
 const legacy: LegacyState = { version: null };
@@ -133,6 +182,20 @@ async function handleLine(line: string) {
 
 function main() {
   loadEnv();
+  let config: ClientConfig | null = null;
+  try {
+    config = configFromEnv();
+  } catch (err) {
+    // Cookie mode then reports the same error on every tool call.
+    console.error(`[${SERVER_NAME}] configuration error: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (config?.token) {
+    ({ server, context } = tokenMode(config));
+    console.error(`[${SERVER_NAME}] token mode: tool calls go to ${config.baseUrl}/api/mcp`);
+  } else {
+    server = buildServer(mcpTools({ readLocalFile }));
+    context = cookieContext;
+  }
   console.error(`[${SERVER_NAME}] ready on stdio`);
 
   const inFlight = new Set<Promise<void>>();

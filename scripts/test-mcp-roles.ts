@@ -8,19 +8,26 @@
  *       built with roleFilterOptions as app/api/mcp/route.ts builds it, and
  *       backends over the in-memory fake that count every call;
  *   (c) the stdio server (scripts/mcp-html-upload.ts) in cookie mode against
- *       the fake on 127.0.0.1 with GET /api/auth/me enabled.
+ *       the fake on 127.0.0.1 with GET /api/auth/me enabled;
+ *   (d) the stdio server in token mode (CHAT_EL_MCP_TOKEN) against the fake
+ *       with POST /api/mcp served by the handler of (b): role sets, local
+ *       filePath sent as html, -32003, a revoked token;
+ *   (e) the CLI (scripts/upload-html.ts) in token mode: role denials, upload,
+ *       revoked and malformed tokens, dry runs that show only the prefix.
  *
  * Run from the project root:
  *   node node_modules/tsx/dist/cli.mjs scripts/test-mcp-roles.ts
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { ERR, META_CLIENT_CAPABILITIES, META_PROTOCOL_VERSION } from "../lib/mcp/protocol";
 import { createMcpServer } from "../lib/mcp/server";
 import { generateToken, verifyToken, type TokenRecord, type TokenStore } from "../lib/mcp/tokens";
-import { createMcpHttpHandler, type AuthResult } from "../lib/mcp/http";
+import { createMcpHttpHandler, type AuthResult, type McpHttpHandler } from "../lib/mcp/http";
 import { roleFilterOptions } from "../lib/mcp/role-filter";
 import { TOOL_ROLES, isMcpRole, toolsForRole, type McpRole } from "../lib/mcp/tool-access";
 import type { HtmlUploadBackend } from "../lib/mcp/tools/html-upload";
@@ -31,6 +38,7 @@ import {
   startFakeCustomToolsServer,
   FAKE_APP_IDS,
   FAKE_USERS,
+  type FakeCustomToolsApi,
 } from "./lib/fake-custom-tools-api";
 import { createCheck, type Check } from "./lib/html-apps-tool-cases";
 
@@ -85,8 +93,19 @@ function mapCases(check: Check) {
 
 type HttpUser = "admin" | "teacher" | "student" | "revoked";
 
-async function httpCases(check: Check) {
-  console.log("remote handler (HTTP):");
+interface HttpFixture {
+  handler: McpHttpHandler;
+  tokens: Map<HttpUser, string>;
+  uploadCalls(): number;
+  unexpected: unknown[];
+}
+
+/**
+ * The remote handler wired like app/api/mcp/route.ts: real token checks over an
+ * in-memory store (admin, teacher, student and a revoked student token), the
+ * role from the fixture user, roleFilterOptions, and backends over the fake.
+ */
+function createHttpFixture(api: FakeCustomToolsApi): HttpFixture {
   const records = new Map<string, TokenRecord>();
   const store: TokenStore = {
     async findByHash(hash) {
@@ -125,7 +144,6 @@ async function httpCases(check: Check) {
     return { ok: true, principal: { userId: v.record.userId, tokenId: v.record.id, role } };
   }
 
-  const api = createFakeCustomToolsApi();
   let uploadCalls = 0;
   const uploadBackend: HtmlUploadBackend = {
     async saveDiagram(input) {
@@ -160,6 +178,13 @@ async function httpCases(check: Check) {
     maxBodyBytes: 1024 * 1024,
     log: { info: () => {}, warn: () => {}, error: () => {} },
   });
+  return { handler, tokens, uploadCalls: () => uploadCalls, unexpected };
+}
+
+async function httpCases(check: Check) {
+  console.log("remote handler (HTTP):");
+  const api = createFakeCustomToolsApi();
+  const { handler, tokens, uploadCalls, unexpected } = createHttpFixture(api);
 
   let nextId = 1;
   async function post(
@@ -214,7 +239,7 @@ async function httpCases(check: Check) {
   const discover = await post("student", "server/discover", {});
   check("server/discover keeps cacheScope public", discover.body?.result?.cacheScope === "public", discover.body?.result);
 
-  const before = { fake: api.requests.length, upload: uploadCalls };
+  const before = { fake: api.requests.length, upload: uploadCalls() };
   const hidden: [string, Record<string, unknown>][] = [
     ["create_html_app", { subject: "math", title: "x", html: "<p>x</p>" }],
     ["assign_html_app", { id: FAKE_APP_IDS.math, assignments: [] }],
@@ -239,8 +264,8 @@ async function httpCases(check: Check) {
   check("legacy student create_html_app -> -32003", legacyHidden.body?.error?.code === ERR.forbidden, legacyHidden.body);
   check(
     "refused calls reached no backend",
-    api.requests.length === before.fake && uploadCalls === before.upload,
-    { fake: api.requests.slice(before.fake), uploadCalls },
+    api.requests.length === before.fake && uploadCalls() === before.upload,
+    { fake: api.requests.slice(before.fake), uploadCalls: uploadCalls() },
   );
 
   const teacherAssign = await call("teacher", "assign_html_app", { id: FAKE_APP_IDS.math, assignments: [] });
@@ -278,15 +303,20 @@ async function httpCases(check: Check) {
 interface Session {
   request(method: string, params: Record<string, unknown>): Promise<any>;
   close(): Promise<number | null>;
+  stderr(): string;
 }
 
-function startSession(baseUrl: string, session: string): Session {
+/** auth: { CHAT_EL_SESSION } for cookie mode or { CHAT_EL_MCP_TOKEN } for token mode. */
+function startSession(baseUrl: string, auth: { CHAT_EL_SESSION?: string; CHAT_EL_MCP_TOKEN?: string }): Session {
   const tsx = path.resolve("node_modules/tsx/dist/cli.mjs");
   const child: ChildProcessWithoutNullStreams = spawn(process.execPath, [tsx, "scripts/mcp-html-upload.ts"], {
     env: {
       ...process.env,
       CHAT_EL_BASE_URL: baseUrl,
-      CHAT_EL_SESSION: session,
+      CHAT_EL_SESSION: auth.CHAT_EL_SESSION ?? "",
+      CHAT_EL_MCP_TOKEN: auth.CHAT_EL_MCP_TOKEN ?? "",
+      CHAT_EL_USERNAME: "",
+      CHAT_EL_PASSWORD: "",
       CHAT_EL_ALLOW_REMOTE: "",
       NEXT_PUBLIC_BASE_PATH: "",
     },
@@ -328,6 +358,7 @@ function startSession(baseUrl: string, session: string): Session {
       child.stdin.end();
       return exited;
     },
+    stderr: () => stderr,
   };
 }
 
@@ -337,7 +368,7 @@ async function stdioCases(check: Check) {
   const fake = await startFakeCustomToolsServer(api, { authMe: true });
   const sessions: [string, Session][] = [];
   const open = (label: string, session: string) => {
-    const s = startSession(fake.url, session);
+    const s = startSession(fake.url, { CHAT_EL_SESSION: session });
     sessions.push([label, s]);
     return s;
   };
@@ -373,12 +404,237 @@ async function stdioCases(check: Check) {
   }
 }
 
+// ---------------------------------------------------------------- token mode fixture
+
+/** The fake on 127.0.0.1 with POST /api/mcp served by the real handler; counts MCP requests. */
+async function startTokenFake() {
+  const api = createFakeCustomToolsApi();
+  const fixture = createHttpFixture(api);
+  let mcpPosts = 0;
+  const counted: McpHttpHandler = {
+    ...fixture.handler,
+    POST: (req) => {
+      mcpPosts++;
+      return fixture.handler.POST(req);
+    },
+  };
+  const fake = await startFakeCustomToolsServer(api, { mcp: counted });
+  return { api, fixture, fake, mcpPosts: () => mcpPosts };
+}
+
+function tempHtml(name: string, html: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-roles-"));
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, html);
+  return file;
+}
+
+// ---------------------------------------------------------------- (d) stdio token mode
+
+async function stdioTokenCases(check: Check) {
+  console.log("stdio server (token mode):");
+  const { api, fixture, fake } = await startTokenFake();
+  const fileHtml = "<!doctype html><html><body>from a local file</body></html>";
+  const file = tempHtml("token-mode.html", fileHtml);
+  const sessions: [string, Session][] = [];
+  const open = (user: HttpUser) => {
+    const s = startSession(fake.url, { CHAT_EL_MCP_TOKEN: fixture.tokens.get(user) });
+    sessions.push([user, s]);
+    return s;
+  };
+  try {
+    for (const role of ROLES) {
+      const s = open(role);
+      const list = await s.request("tools/list", {});
+      const got = names(list?.result?.tools);
+      check(`stdio token tools/list as ${role} = exact set`, sameList(got, EXPECTED[role]), got);
+      if (role === "student") {
+        const got = await s.request("tools/call", { name: "get_html_app", arguments: { id: FAKE_APP_IDS.math } });
+        check(
+          "stdio token student get_html_app on the shared math app succeeds",
+          got?.result?.isError !== true && typeof got?.result?.structuredContent?.item?.html === "string",
+          got,
+        );
+        const before = api.requests.length;
+        const denied = await s.request("tools/call", {
+          name: "create_html_app",
+          arguments: { subject: "math", title: "x", filePath: file },
+        });
+        check("stdio token student create_html_app -> -32003", denied?.error?.code === ERR.forbidden, denied);
+        check("stdio token refusal reached no custom-tools route", api.requests.length === before, api.requests.slice(before));
+      }
+      if (role === "teacher") {
+        const create = (list?.result?.tools ?? []).find((t: any) => t.name === "create_html_app");
+        check("stdio token create_html_app schema still has filePath", Boolean(create?.inputSchema?.properties?.filePath), create);
+        const created = await s.request("tools/call", {
+          name: "create_html_app",
+          arguments: { subject: "math", title: "From file", filePath: file },
+        });
+        const id = created?.result?.structuredContent?.item?.id;
+        check("stdio token teacher create_html_app with filePath succeeds", created?.result?.isError !== true && typeof id === "string", created);
+        const read = await s.request("tools/call", { name: "get_html_app", arguments: { id } });
+        check(
+          "the created app's html is the local file's content",
+          read?.result?.structuredContent?.item?.html === fileHtml,
+          read?.result?.structuredContent?.item?.html,
+        );
+      }
+    }
+    const revoked = open("revoked");
+    const list = await revoked.request("tools/list", {});
+    check("stdio with a revoked token lists all 13 tools (lookup failed)", sameList(names(list?.result?.tools), ALL_NAMES), names(list?.result?.tools));
+    const call = await revoked.request("tools/call", { name: "list_html_apps", arguments: { subject: "math" } });
+    const text = String(call?.result?.content?.[0]?.text ?? "");
+    check(
+      "stdio with a revoked token: tool call -> isError 'Access token rejected'",
+      call?.result?.isError === true && text.includes("Access token rejected"),
+      call,
+    );
+  } finally {
+    for (const [label, s] of sessions) {
+      const code = await s.close();
+      check(`${label} token-mode stdio server exits 0 after stdin EOF`, code === 0, code);
+      const token = fixture.tokens.get(label as HttpUser)!;
+      check(`${label} token-mode stderr never contains the token`, !s.stderr().includes(token), s.stderr());
+    }
+    await fake.close();
+  }
+}
+
+// ---------------------------------------------------------------- (e) CLI token mode
+
+interface CliRun {
+  code: number | null;
+  out: string;
+  json: any;
+}
+
+function runCli(baseUrl: string, token: string, args: string[]): Promise<CliRun> {
+  const tsx = path.resolve("node_modules/tsx/dist/cli.mjs");
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [tsx, "scripts/upload-html.ts", ...args], {
+      env: {
+        ...process.env,
+        CHAT_EL_BASE_URL: baseUrl,
+        CHAT_EL_MCP_TOKEN: token,
+        CHAT_EL_SESSION: "",
+        CHAT_EL_USERNAME: "",
+        CHAT_EL_PASSWORD: "",
+        CHAT_EL_ALLOW_REMOTE: "",
+        NEXT_PUBLIC_BASE_PATH: "",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`timeout: ${args.join(" ")} (stderr: ${stderr})`));
+    }, 60_000);
+    child.on("error", reject);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      let json: any = null;
+      try {
+        json = JSON.parse(stdout);
+      } catch {
+        json = null;
+      }
+      resolve({ code, out: stdout + stderr, json });
+    });
+    child.stdin.end("");
+  });
+}
+
+async function cliTokenCases(check: Check) {
+  console.log("CLI (token mode):");
+  const { fixture, fake, mcpPosts } = await startTokenFake();
+  const file = tempHtml("cli-token.html", "<!doctype html><html><body>cli</body></html>");
+  const token = (user: HttpUser) => fixture.tokens.get(user)!;
+  const cli = (user: HttpUser, args: string[]) => runCli(fake.url, token(user), args);
+  const noToken = (user: HttpUser, r: CliRun, label: string) =>
+    check(`${label}: output never contains the full token`, !r.out.includes(token(user)), r.out);
+  try {
+    const list = await cli("student", ["list", "--subject", "math", "--json"]);
+    check(
+      "student list --subject math exits 0 with the shared math app",
+      list.code === 0 && (list.json?.result?.items ?? []).some((a: any) => a.id === FAKE_APP_IDS.math),
+      list.out,
+    );
+    noToken("student", list, "student list");
+
+    const create = await cli("student", ["create", "--subject", "math", "--title", "x", "--file", file, "--json"]);
+    check(
+      "student create exits 1 with 'Tool not available'",
+      create.code === 1 && create.json?.ok === false && String(create.json?.error).includes("Tool not available"),
+      create.out,
+    );
+
+    const assign = await cli("teacher", ["assign", "--id", FAKE_APP_IDS.math, "--json"]);
+    check("teacher assign exits 1 with 'Tool not available'", assign.code === 1 && String(assign.json?.error).includes("Tool not available"), assign.out);
+
+    const diagram = await cli("teacher", ["upload", "--target", "diagram", "--file", file, "--title", "T", "--json"]);
+    check(
+      "teacher upload --target diagram goes through /api/mcp",
+      diagram.code === 0 && diagram.json?.result?.toolKey === "k" && fixture.uploadCalls() === 1,
+      diagram.out,
+    );
+
+    const revoked = await cli("revoked", ["list", "--subject", "math", "--json"]);
+    check(
+      "revoked token exits 1 with 'Access token rejected'",
+      revoked.code === 1 && String(revoked.json?.error).includes("Access token rejected"),
+      revoked.out,
+    );
+    noToken("revoked", revoked, "revoked list");
+
+    const posts = mcpPosts();
+    const dry = await cli("teacher", ["create", "--subject", "math", "--title", "x", "--file", file, "--dry-run", "--json"]);
+    const prefix = token("teacher").slice(0, 12);
+    check(
+      "create --dry-run shows POST /api/mcp tools/call create_html_app and HTML as a size",
+      dry.code === 0 &&
+        dry.json?.request?.url === `${fake.url}/api/mcp` &&
+        dry.json?.request?.rpc === "tools/call create_html_app" &&
+        /^<\d+ bytes of HTML>$/.test(String(dry.json?.request?.body?.html)),
+      dry.out,
+    );
+    check("create --dry-run shows the 12-char token prefix", dry.out.includes(`${prefix}…`), dry.out);
+    noToken("teacher", dry, "create --dry-run");
+    const upDry = await cli("teacher", ["upload", "--target", "diagram", "--file", file, "--title", "T", "--dry-run"]);
+    check(
+      "upload --dry-run prints POST <base>/api/mcp tools/call upload_html_diagram and the prefix",
+      upDry.code === 0 &&
+        upDry.out.includes(`POST ${fake.url}/api/mcp tools/call upload_html_diagram`) &&
+        upDry.out.includes(`access token ${prefix}…`),
+      upDry.out,
+    );
+    noToken("teacher", upDry, "upload --dry-run");
+    check("dry runs sent nothing to /api/mcp", mcpPosts() === posts, mcpPosts() - posts);
+
+    const secret = "celpat_this-is-not-a-valid-token-SECRET";
+    const bad = await runCli(fake.url, secret, ["list", "--json"]);
+    check(
+      "malformed token exits 1 with 'not a valid access token'",
+      bad.code === 1 && String(bad.json?.error).includes("not a valid access token"),
+      bad.out,
+    );
+    check("malformed token: the value is never printed", !bad.out.includes(secret) && !bad.out.includes("SECRET"), bad.out);
+  } finally {
+    await fake.close();
+  }
+}
+
 async function main() {
   const { check, failures } = createCheck();
   try {
     mapCases(check);
     await httpCases(check);
     await stdioCases(check);
+    await stdioTokenCases(check);
+    await cliTokenCases(check);
   } catch (err) {
     check("cases ran to the end", false, err instanceof Error ? err.stack ?? err.message : String(err));
   }

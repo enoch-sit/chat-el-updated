@@ -6,23 +6,45 @@ protocol 2026-07-28 and also accepts the legacy `initialize` handshake
 authenticate with a personal access token sent as `Authorization: Bearer <token>`.
 OAuth is not supported yet.
 
-## 1. Create a token
+## 1. Get a token
 
-1. Sign in as a teacher or admin and open **MCP tokens** in the header
-   (`/account/access-tokens`).
-2. Enter a name (for example "Kiro on my laptop"), pick an expiry (7, 30, 90 or
-   365 days; default 90) and click **Create**.
-3. Copy the token. It is shown only once; the server stores only its SHA-256 hash.
-4. Store it in an OS environment variable named `CHAT_EL_MCP_TOKEN`. Never put it
-   in a committed or workspace config file.
+Every account (admin, teacher and student) can hold tokens. A token acts as you,
+with your role and subject access. The role decides which tools you get (section
+6), not whether you can have a token.
 
-   - Windows (PowerShell, user scope): `[Environment]::SetEnvironmentVariable("CHAT_EL_MCP_TOKEN", "<token>", "User")`
-   - macOS / Linux: add `export CHAT_EL_MCP_TOKEN=<token>` to `~/.zshrc` or `~/.bashrc`
+**Your default token.** The first time you open **MCP tokens** in the header
+(`/account/access-tokens`), the page creates your default token (named `預設權杖`,
+valid for 90 days) and shows it once in the banner at the top. Copy it then: the
+server stores only its SHA-256 hash and cannot show it again. It is never
+re-issued, not even after you revoke it or it expires. If you lost it, revoke it
+on the same page and create a new token. Accounts created by scripts
+(`create-user`, `seed:users`, imports) get their default token the same way, on
+the owner's first visit; the scripts never print tokens.
 
-   Restart the client afterwards so it sees the variable.
+**More tokens.** You can hold several tokens, for example one per client or
+machine:
 
-Limits: at most 10 active tokens per user. Revoking a token on the same page takes
-effect on the next request. A token acts as you, with your role and subject access.
+1. On `/account/access-tokens`, enter a name (for example "Kiro on my laptop"),
+   pick an expiry (7, 30, 90 or 365 days; default 90) and click **Create**.
+2. Copy the token. It is shown only once.
+
+**Store it** in an OS environment variable named `CHAT_EL_MCP_TOKEN`. Never put it
+in a committed or workspace config file.
+
+- Windows (PowerShell, user scope): `[Environment]::SetEnvironmentVariable("CHAT_EL_MCP_TOKEN", "<token>", "User")`
+- macOS / Linux: add `export CHAT_EL_MCP_TOKEN=<token>` to `~/.zshrc` or `~/.bashrc`
+
+Restart the client afterwards so it sees the variable.
+
+**Limits.** Active tokens (not revoked, not expired) per account: admin 10,
+teacher 10, student 5, counting the default token and tokens an admin created
+for you. An admin can set a different limit for one account (0 to 50). At the
+limit, creating a token fails with 409 and the default token is not created;
+revoke one first. Revoking a token takes effect on the next request.
+
+**Tokens created by an admin.** An admin can create a token for your account and
+pass it to you. It appears in your list with "created by" showing the admin, and
+you can revoke it like any other token.
 
 ## 2. Endpoint
 
@@ -97,21 +119,31 @@ Gemini CLI expands `$VAR` and `${VAR}` in `settings.json` string values.
 
 ## 6. Tools
 
-| Tool | Who can use it | What it does |
-|---|---|---|
-| `upload_html_diagram` | Teachers, when the school has `math:ai-diagram` open | Saves an HTML page as a 圖解 (AI diagram), private until shared from the web UI |
-| `upload_html_material` | Admins | Adds an HTML file to the learning-material pool |
-| `list_html_app_subjects` | Admins and teachers | Lists every subject with whether you can view and create HTML apps (老師自訂工具) there |
-| `list_html_apps` | Admins and teachers | Lists the apps you can see in one subject or `all`, each with `permissions` and `source` (`own`, `admin`, `assigned`, `shared`) |
-| `get_html_app` | Anyone who can see the app | Returns one app with its HTML, `permissions` and `source` |
-| `create_html_app` | Admins; teachers where the subject's 老師自訂工具 topic is open | Creates an app in a subject from your HTML (`html`, or `filePath` on the stdio server); private until shared |
-| `generate_html_app` | Same as `create_html_app` | Generates an app with AI from a `prompt`; `save: true` stores it as a new app, or replaces the HTML of `toolId` |
-| `update_html_app` | Admins and the app's creator | Changes title, `sub`, `group`, `icon`, `iconBg` or the HTML |
-| `delete_html_app` | Admins and the app's creator | Deletes an app |
-| `get_html_app_sharing` | Admins and the app's creator | Shows the creator's classes and whether pupils and colleagues can see the app |
-| `share_html_app` | Admins and the app's creator | Shares with pupils in chosen classes (`sharedWithStudents`, `classIds`) and/or colleagues (`sharedWithColleagues`) at the creator's school |
-| `get_html_app_assignments` | Admins | Shows the users, classes and schools the app is assigned to, with warnings |
-| `assign_html_app` | Admins | Replaces the assignment list (`[{ kind: user\|class\|school, id, roles? }]`; an empty list removes all) |
+`tools/list` shows only the tools your account's role can use (the "Listed for"
+column). Calling a tool that is not listed for your role fails with JSON-RPC
+error `-32003` "Tool not available for your account (role: …)". Within those
+tools the server still checks every call ("Who can use it").
+
+| Tool | Listed for | Who can use it | What it does |
+|---|---|---|---|
+| `upload_html_diagram` | teacher | Teachers, when the school has `math:ai-diagram` open | Saves an HTML page as a 圖解 (AI diagram), private until shared from the web UI |
+| `upload_html_material` | admin | Admins | Adds an HTML file to the learning-material pool |
+| `list_html_app_subjects` | admin, teacher, student | Everyone | Lists every subject with whether you can view and create HTML apps (老師自訂工具) there |
+| `list_html_apps` | admin, teacher, student | Everyone (students see apps shared with their class or assigned to them) | Lists the apps you can see in one subject or `all`, each with `permissions` and `source` (`own`, `admin`, `assigned`, `shared`) |
+| `get_html_app` | admin, teacher, student | Anyone who can see the app | Returns one app with its HTML, `permissions` and `source` |
+| `create_html_app` | admin, teacher | Admins; teachers where the subject's 老師自訂工具 topic is open | Creates an app in a subject from your HTML (`html`, or `filePath` on the stdio server); private until shared |
+| `generate_html_app` | admin, teacher | Same as `create_html_app` | Generates an app with AI from a `prompt`; `save: true` stores it as a new app, or replaces the HTML of `toolId` |
+| `update_html_app` | admin, teacher | Admins and the app's creator | Changes title, `sub`, `group`, `icon`, `iconBg` or the HTML |
+| `delete_html_app` | admin, teacher | Admins and the app's creator | Deletes an app |
+| `get_html_app_sharing` | admin, teacher | Admins and the app's creator | Shows the creator's classes and whether pupils and colleagues can see the app |
+| `share_html_app` | admin, teacher | Admins and the app's creator | Shares with pupils in chosen classes (`sharedWithStudents`, `classIds`) and/or colleagues (`sharedWithColleagues`) at the creator's school |
+| `get_html_app_assignments` | admin | Admins | Shows the users, classes and schools the app is assigned to, with warnings |
+| `assign_html_app` | admin | Admins | Replaces the assignment list (`[{ kind: user\|class\|school, id, roles? }]`; an empty list removes all) |
+
+In short: students get the three read tools, teachers add creating, editing and
+sharing apps plus `upload_html_diagram`, and admins get everything except
+`upload_html_diagram`. The role is read from the database on every request, so a
+role change applies at once.
 
 Access to the app tools is decided by the server for each account, with the same
 rules as the web UI: admins can use every app, creators manage their own, and a
@@ -139,11 +171,35 @@ its contents. For local files without copying content, use the stdio server
 | 401 | Token missing, wrong, expired or revoked, or the env var is not visible to the client process. Check the token on `/account/access-tokens`, then restart the client so it re-reads the environment. |
 | 403 "Forbidden origin" | The request carried an `Origin` header not in `MCP_ALLOWED_ORIGINS`. Desktop clients normally send none; if yours does, ask the operator to add that origin. |
 | 403 "HTTPS is required" | The request reached the production app over plain HTTP. Use the HTTPS URL. On the HTTP-only aifite deployment the operator can set `MCP_ALLOW_HTTP=1` as a stopgap; the token then travels unencrypted. |
-| 403 (other message) | Your account lacks the role or subject access the tool needs (see section 6). |
+| 403 (other message) | Your account has no school, or its school is disabled. Ask an admin. |
+| JSON-RPC error `-32003` "Tool not available for your account (role: student): create_html_app" | The tool is not in your role's set (section 6). It is refused before anything runs. Use an account with the right role. |
 | Tool error `(HTTP 403, topic_closed)` | The subject is not granted to your account, or your school has not opened 老師自訂工具 for it. Ask the school admin to open the topic. |
 | Tool error `(HTTP 403, forbidden)` | You can see the app but not do this to it (for example a teacher calling `assign_html_app`, or editing someone else's app). |
 | Tool error `(HTTP 404, not_found)` | The app does not exist or is not visible to this account (not yours, not shared with you, not assigned to you). |
 | 413 | The request body exceeds the 32 MiB cap. Shrink the HTML (for example, link large images instead of inlining them). |
+| 409 "已達 N 個有效權杖上限，請先撤銷舊的" (creating a token) | The account is at its active-token limit (section 1). Revoke a token you no longer use, or ask an admin to raise the account's limit. The token page shows "已達有效權杖上限，未能建立預設權杖" when the default token could not be created for the same reason. |
+
+## Admin token management
+
+Admins manage tokens for every account through JSON APIs. They use the session
+cookie only and never accept a token. The token dashboard is built on these
+APIs. Every token row records who created it (`createdBy`) and who revoked it
+(`revokedBy`), plus when it was last used (`lastUsedAt`).
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/admin/access-tokens?userId&role&status&origin&q&page&pageSize` | Tokens across all accounts, newest first, with the owner; filter by owner, owner role, status (`active`, `expired`, `revoked`, `all`), origin (`user`, `default`, `admin`) or `q` (the owner's username, display name or EdCity login id) |
+| `DELETE /api/admin/access-tokens/{id}` | Revoke any account's token (takes effect on its next request) |
+| `GET /api/admin/users/{id}/access-tokens` | One account: its user summary, limit and tokens |
+| `POST /api/admin/users/{id}/access-tokens` | Create a token for the account (`{ name, expiresInDays? }`). The plaintext is returned to the admin once; pass it to the owner over a channel you trust. The row records `origin: "admin"` and the admin as `createdBy`. |
+| `PATCH /api/admin/users/{id}/access-tokens` | Set the account's active-token limit (`{ limit: 0–50 }`), or `{ limit: null }` for the role default. Lowering it never revokes tokens. |
+
+Each account manages its own tokens with `GET`/`POST /api/access-tokens`,
+`DELETE /api/access-tokens/{id}` and `POST /api/access-tokens/default` (the
+default-token claim). The server logs admin creates and revokes of other
+accounts' tokens with ids only. Plaintext tokens, hashes and request bodies are
+never logged. The full request and response contract, with every status and
+error code, is in `.agents/tasks/token-dashboard/api-contract.md`.
 
 ## 8. Operator environment variables
 
@@ -160,12 +216,45 @@ is served by the existing app route.
 For uploading files from your own disk, the local stdio server
 `scripts/mcp-html-upload.ts` (`npm run mcp:html-upload`) is still available. It
 exposes the same tools as the remote endpoint, including every HTML app tool in
-section 6, calling the app's `/api/custom-tools` routes with your session, so the
-same per-account access applies. It accepts `filePath` and authenticates with a session cookie (`CHAT_EL_SESSION`) or
-local account credentials (`CHAT_EL_USERNAME` / `CHAT_EL_PASSWORD`); see
-`scripts/lib/html-upload.ts`. See the header comment
-in `scripts/mcp-html-upload.ts` for the client config.
+section 6, and lists only your role's tools. Unlike the remote endpoint it
+accepts `filePath`. See the header comment in `scripts/mcp-html-upload.ts` for
+the client config.
 
 For scripts and terminals without an MCP client, the CLI `scripts/upload-html.ts`
 uses the same tool definitions; run `npm run upload:html -- --help` for its
-commands.
+commands and which commands each role can use.
+
+Both sign in one of three ways. The first one that is set wins:
+
+1. `CHAT_EL_MCP_TOKEN`: a personal access token from section 1 (token mode).
+   Every tool call and CLI command (including `upload`) goes to `/api/mcp` with
+   the token, so the role, tool set and checks are exactly those of the remote
+   endpoint. Files named by `filePath` or `--file` are read on your machine and
+   sent as `html`. Only `.html`/`.htm` files are read. The token is never
+   printed; `--dry-run` shows only its first 12 characters, and a malformed
+   value is reported without echoing it. A revoked or expired token fails with
+   "Access token rejected".
+2. `CHAT_EL_SESSION`: the `session` cookie value from your browser.
+3. `CHAT_EL_USERNAME` / `CHAT_EL_PASSWORD`: a local account.
+
+With a session or username/password (cookie mode), the tools call the app's
+`/api/custom-tools`, `/api/html-content` and `/api/admin/learning-materials`
+routes, and the role for `tools/list` comes from `GET /api/auth/me`. The server
+URL is `CHAT_EL_BASE_URL` (default `http://localhost:3000`). Any other host
+needs `CHAT_EL_ALLOW_REMOTE=1` and https, so a token or cookie never crosses the
+network in clear. See `scripts/lib/html-upload.ts`.
+
+Example stdio entry for token mode. The server reads `CHAT_EL_MCP_TOKEN` from
+the OS environment you set in section 1 (or from `.env.local` in
+`chat-el-updated`), so the token is not in the client config:
+
+```json
+"chat-el-html-upload": {
+  "command": "npm",
+  "args": ["--prefix", "<path>/chat-el-updated", "run", "--silent", "mcp:html-upload"],
+  "env": { "CHAT_EL_BASE_URL": "https://<host>", "CHAT_EL_ALLOW_REMOTE": "1" }
+}
+```
+
+CLI example: `CHAT_EL_MCP_TOKEN` set, then
+`npm run upload:html -- list --subject math`.

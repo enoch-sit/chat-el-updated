@@ -21,6 +21,12 @@
  *                              EdConnect accounts, which have no password), or
  *   CHAT_EL_USERNAME/PASSWORD  a local account; signs in via /api/auth/login.
  *
+ * Token mode: with CHAT_EL_MCP_TOKEN (a personal access token from
+ * /account/access-tokens) the CLI and the stdio server send every tool call to
+ * /api/mcp instead (scripts/lib/mcp-remote.ts), and the routes above are not
+ * used. Precedence: CHAT_EL_MCP_TOKEN, then CHAT_EL_SESSION, then
+ * CHAT_EL_USERNAME/PASSWORD. The token value is never printed.
+ *
  * Server: CHAT_EL_BASE_URL (default http://localhost:3000) plus
  * NEXT_PUBLIC_BASE_PATH when the app runs under a base path. Anything other
  * than localhost is refused unless CHAT_EL_ALLOW_REMOTE=1, and a remote URL
@@ -30,6 +36,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ToolError } from "../../lib/mcp/protocol";
+import { TOKEN_PATTERN } from "../../lib/mcp/tokens";
 import { MATERIAL_AUDIENCES, normalizeHtml, type MaterialAudience } from "../../lib/mcp/tools/html-upload";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "../../lib/upload-limits";
 
@@ -50,6 +57,8 @@ export class UploadError extends ToolError {
 export interface ClientConfig {
   /** Origin + base path, no trailing slash. */
   baseUrl: string;
+  /** Personal access token (CHAT_EL_MCP_TOKEN); when set, every call goes to /api/mcp. */
+  token?: string;
   session?: string;
   username?: string;
   password?: string;
@@ -86,8 +95,15 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ClientConfi
   // A base URL that already ends in the base path is not doubled.
   const fullPath = basePath && !pathPart.endsWith(basePath) ? pathPart + basePath : pathPart;
 
+  const token = env.CHAT_EL_MCP_TOKEN?.trim() || undefined;
+  // The value is never part of the message: it may be a real (mistyped) secret.
+  if (token && !TOKEN_PATTERN.test(token)) {
+    throw new UploadError("CHAT_EL_MCP_TOKEN is not a valid access token (expected celpat_ followed by 43 characters).");
+  }
+
   return {
     baseUrl: url.origin + fullPath,
+    ...(token ? { token } : {}),
     session: env.CHAT_EL_SESSION?.trim() || undefined,
     username: env.CHAT_EL_USERNAME?.trim() || undefined,
     password: env.CHAT_EL_PASSWORD || undefined,

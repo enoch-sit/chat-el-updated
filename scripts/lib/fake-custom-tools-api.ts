@@ -11,7 +11,8 @@
  *   - api.handle(userId, call)        direct (HTTP MCP test)
  *   - startFakeCustomToolsServer(api) a node:http stub on 127.0.0.1, user from
  *                                     `Cookie: session=<userId>` (stdio, CLI);
- *                                     { authMe: true } adds GET /api/auth/me
+ *                                     { authMe: true } adds GET /api/auth/me,
+ *                                     { mcp: handler } serves POST /api/mcp
  *   - fakeHtmlAppsBackend(api, id)    an HtmlAppsBackend over handle()
  *
  * Never import server-only modules here: tsx runs this file.
@@ -32,6 +33,7 @@ import {
   type AppViewer,
 } from "@/lib/custom-tools-policy";
 import { SUBJECTS, type SubjectValue } from "@/lib/subjects";
+import type { McpHttpHandler } from "../../lib/mcp/http";
 import { appsBackend, unwrapApiResponse, type ApiCall, type HtmlAppsBackend } from "../../lib/mcp/tools/html-apps";
 
 const hex = (prefix: string, n: number) => `${prefix}${String(n).padStart(24 - prefix.length, "0")}`;
@@ -451,6 +453,11 @@ export interface FakeServerOptions {
    * every tool. Either way the lookup is not recorded in api.requests.
    */
   authMe?: boolean;
+  /**
+   * Serve POST /api/mcp through this handler (a real createMcpHttpHandler), for
+   * the token mode of the stdio server and the CLI. Not recorded in api.requests.
+   */
+  mcp?: McpHttpHandler;
 }
 
 /** The fake behind a local HTTP server (127.0.0.1, random port). */
@@ -477,6 +484,27 @@ export async function startFakeCustomToolsServer(
               : err(401, "未登錄", "unauthorized");
           res.writeHead(me.status, { "Content-Type": "application/json" });
           res.end(JSON.stringify(me.body));
+          return;
+        }
+        if (options.mcp && req.method === "POST" && url.pathname === "/api/mcp") {
+          const headers = new Headers();
+          for (const [key, value] of Object.entries(req.headers)) {
+            // Framing headers belong to this hop; the Request sets its own.
+            if (key === "content-length" || key === "host" || key === "connection" || key === "transfer-encoding") continue;
+            if (typeof value === "string") headers.set(key, value);
+            else if (Array.isArray(value)) headers.set(key, value.join(", "));
+          }
+          const reply = await options.mcp.POST(
+            new Request(`http://127.0.0.1${url.pathname}`, {
+              method: "POST",
+              headers,
+              body: new Uint8Array(Buffer.concat(chunks)),
+            }),
+          );
+          const out: Record<string, string> = {};
+          reply.headers.forEach((value, key) => (out[key] = value));
+          res.writeHead(reply.status, out);
+          res.end(Buffer.from(await reply.arrayBuffer()));
           return;
         }
         const raw = Buffer.concat(chunks).toString("utf8");

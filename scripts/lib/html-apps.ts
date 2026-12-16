@@ -17,6 +17,7 @@
 import { unwrapApiResponse, type ApiCall, type ApiCaller } from "../../lib/mcp/tools/html-apps";
 import { isMcpRole, type McpRole } from "../../lib/mcp/tool-access";
 import { getSessionCookie, send, type ClientConfig } from "./html-upload";
+import { tokenAuthSummary } from "./mcp-remote";
 
 function routeOf(call: ApiCall): string {
   return call.query ? `${call.path}?${new URLSearchParams(call.query)}` : call.path;
@@ -71,6 +72,9 @@ export async function fetchRole(config: ClientConfig): Promise<McpRole | null> {
 }
 
 function authOf(config: ClientConfig): string | null {
+  // Token mode sends no request through this caller (scripts/lib/mcp-remote.ts),
+  // but a dry run still names the credential that would be used.
+  if (config.token) return tokenAuthSummary(config);
   if (config.session) return "session cookie from CHAT_EL_SESSION";
   if (config.username && config.password) {
     return "sign in via /api/auth/login with CHAT_EL_USERNAME/CHAT_EL_PASSWORD";
