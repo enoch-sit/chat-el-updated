@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Bell, ChevronLeft, KeyRound, LogOut } from "lucide-react";
+import { Bell, ChevronLeft, KeyRound, LogOut, ShieldCheck } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { useAnnouncements } from "@/components/AnnouncementProvider";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
@@ -11,8 +11,8 @@ import { defineCopy } from "@/lib/i18n/config";
 import { basePath } from "@/lib/utils";
 
 const HEADER_COPY = defineCopy({
-  "zh-Hant": { mcpTokens: "MCP 權杖" },
-  en: { mcpTokens: "MCP tokens" },
+  "zh-Hant": { mcpTokens: "MCP 權杖", tokenAdmin: "權杖管理" },
+  en: { mcpTokens: "MCP tokens", tokenAdmin: "Token admin" },
 });
 
 export default function Header({ backHref, backLabel }: { backHref?: string; backLabel?: string } = {}) {
@@ -68,7 +68,7 @@ export default function Header({ backHref, backLabel }: { backHref?: string; bac
             <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
               <span className="hidden max-w-[8rem] truncate sm:inline">{user.displayName}</span>
               <span className="inline-flex items-center rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium capitalize">
-                {user.role === "teacher" ? copy.roles.teacher : copy.roles.student}
+                {copy.roles[user.role] ?? user.role}
               </span>
             </span>
             <Link
@@ -79,6 +79,16 @@ export default function Header({ backHref, backLabel }: { backHref?: string; bac
               <KeyRound className="size-4" />
               <span className="hidden sm:inline">{headerCopy.mcpTokens}</span>
             </Link>
+            {user.role === "admin" && (
+              <Link
+                href="/admin/access-tokens"
+                title={headerCopy.tokenAdmin}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+              >
+                <ShieldCheck className="size-4" />
+                <span className="hidden sm:inline">{headerCopy.tokenAdmin}</span>
+              </Link>
+            )}
             <button
               onClick={logout}
               title={copy.logout}
