@@ -101,7 +101,15 @@ export interface TokenRepo {
   search(q: AdminListQuery, now: Date): Promise<{ total: number; rows: TokenRow[] }>;
   /** False when the user does not exist. */
   setLimit(userId: string, limit: number | null): Promise<boolean>;
+  /**
+   * Per-user token counts: total rows, and 'active' = unrevoked with
+   * expiresAt > now. Users with no tokens may be absent from the map.
+   */
+  countsByUser(userIds: string[], now: Date): Promise<Map<string, { active: number; total: number }>>;
 }
+
+/** Most user ids GET /api/admin/access-tokens/counts accepts in one call. */
+export const MAX_COUNT_IDS = 200;
 
 export interface Result {
   status: number;
@@ -541,6 +549,44 @@ export async function adminList(
     page: query.value.page,
     pageSize: query.value.pageSize,
   });
+}
+
+/**
+ * GET /api/admin/access-tokens/counts?userIds=<id>,<id>,... (1–200 ids) →
+ * `{ counts: { [userId]: { active, total, maxActive } } }`; unknown ids are omitted.
+ */
+export async function adminTokenCounts(
+  repo: TokenRepo,
+  actor: Actor,
+  input: { query: URLSearchParams },
+  opts?: ServiceOptions,
+): Promise<Result> {
+  const { now } = clock(opts);
+  if (actor.role !== "admin") return forbiddenAdmin();
+  const ids = [
+    ...new Set(
+      (input.query.get("userIds") ?? "")
+        .split(",")
+        .map((id) => id.trim())
+        .filter((id) => id !== ""),
+    ),
+  ];
+  if (ids.length === 0 || ids.length > MAX_COUNT_IDS || !ids.every((id) => OBJECT_ID.test(id))) {
+    return errorResult(400, "validation", "userIds 需為 1–200 個以逗號分隔的用戶 id");
+  }
+  const [users, found] = await Promise.all([repo.getUsers(ids), repo.countsByUser(ids, now)]);
+  const counts: Record<string, { active: number; total: number; maxActive: number }> = {};
+  for (const id of ids) {
+    const user = users.get(id);
+    if (!user) continue;
+    const count = found.get(id);
+    counts[id] = {
+      active: count?.active ?? 0,
+      total: count?.total ?? 0,
+      maxActive: effectiveTokenLimit(user.role, user.accessTokenLimit),
+    };
+  }
+  return ok(200, { counts });
 }
 
 /** GET /api/admin/users/{id}/access-tokens → `{ user, limit, items }`. */

@@ -147,6 +147,16 @@ export function createMemoryTokenRepo(seedUsers: MemoryUser[]): MemoryTokenRepo 
       user.accessTokenLimit = limit;
       return true;
     },
+    async countsByUser(userIds, now) {
+      await tick();
+      const map = new Map<string, { active: number; total: number }>();
+      for (const id of userIds) {
+        const own = rows.filter((row) => row.userId === id);
+        if (own.length === 0) continue;
+        map.set(id, { active: own.filter((row) => tokenStatus(row, now) === "active").length, total: own.length });
+      }
+      return map;
+    },
     tokenStore(): TokenStore {
       return {
         async findByHash(hash): Promise<TokenRecord | null> {

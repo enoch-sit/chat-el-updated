@@ -17,6 +17,7 @@ import {
   adminList,
   adminRevoke,
   adminSetLimit,
+  adminTokenCounts,
   claimDefault,
   createOwn,
   listOwn,
@@ -469,6 +470,54 @@ async function main() {
     allRows.push(repo.rows());
   }
 
+  // ── admin token counts ──────────────────────────────────────────────────
+  {
+    console.log("admin token counts");
+    const repo = freshRepo();
+    const admin = actor("admin");
+    track(await createOwn(repo, actor("student"), { name: "kept" }, opts()));
+    const gone = track(await createOwn(repo, actor("student"), { name: "revoked" }, opts()));
+    await revoke(repo, actor("student"), { id: body(gone).item.id }, opts(at(1)));
+    track(await createOwn(repo, actor("student"), { name: "week", expiresInDays: 7 }, opts()));
+    await adminSetLimit(repo, admin, { userId: USERS.student2.id, body: { limit: 2 } }, opts());
+
+    const userIds = [USERS.student.id, USERS.student2.id, USERS.teacher.id, UNKNOWN_ID, USERS.student.id].join(",");
+    const result = await adminTokenCounts(repo, admin, { query: new URLSearchParams({ userIds }) }, opts(at(8)));
+    const counts = body(result).counts as Record<string, Body> | undefined;
+    check("adminTokenCounts is 200 no-store", result.status === 200 && noStore(result), result);
+    check(
+      "student: 1 active of 3 (revoked and expired excluded), maxActive 5",
+      counts?.[USERS.student.id]?.active === 1 && counts?.[USERS.student.id]?.total === 3 && counts?.[USERS.student.id]?.maxActive === 5,
+      counts?.[USERS.student.id],
+    );
+    check(
+      "student2 override: maxActive 2, no tokens",
+      counts?.[USERS.student2.id]?.maxActive === 2 && counts?.[USERS.student2.id]?.active === 0 && counts?.[USERS.student2.id]?.total === 0,
+      counts?.[USERS.student2.id],
+    );
+    check(
+      "teacher with no tokens: {0, 0, 10}",
+      counts?.[USERS.teacher.id]?.active === 0 && counts?.[USERS.teacher.id]?.total === 0 && counts?.[USERS.teacher.id]?.maxActive === 10,
+      counts?.[USERS.teacher.id],
+    );
+    check("unknown id omitted", counts !== undefined && !(UNKNOWN_ID in counts), counts);
+    check("duplicate id counted once (3 keys)", counts !== undefined && Object.keys(counts).length === 3, counts);
+
+    const tooMany = Array.from({ length: 201 }, (_, i) => id(1000 + i)).join(",");
+    for (const [label, value] of [
+      ["empty", ""],
+      ["only commas", ",,"],
+      ["201 ids", tooMany],
+      ["non-id", "xyz"],
+    ] as const) {
+      const bad = await adminTokenCounts(repo, admin, { query: new URLSearchParams({ userIds: value }) }, opts());
+      check(`adminTokenCounts ${label} → 400 validation`, bad.status === 400 && body(bad).code === "validation" && noStore(bad), bad);
+    }
+    const absent = await adminTokenCounts(repo, admin, { query: new URLSearchParams() }, opts());
+    check("adminTokenCounts without userIds → 400", absent.status === 400, absent);
+    allRows.push(repo.rows());
+  }
+
   // ── denial ──────────────────────────────────────────────────────────────
   {
     console.log("denial");
@@ -483,6 +532,7 @@ async function main() {
         ["adminCreate", await adminCreate(repo, a, { userId: USERS.student.id, body: { name: "x" } }, opts())],
         ["adminSetLimit", await adminSetLimit(repo, a, { userId: USERS.student.id, body: { limit: 50 } }, opts())],
         ["adminRevoke", await adminRevoke(repo, a, { id: tokenId }, opts())],
+        ["adminTokenCounts", await adminTokenCounts(repo, a, { query: new URLSearchParams({ userIds: "bad" }) }, opts())],
       ];
       for (const [op, result] of results) {
         check(`${who} ${op} → 403 forbidden`, result.status === 403 && body(result).code === "forbidden" && body(result).error === "需要管理員權限", result);

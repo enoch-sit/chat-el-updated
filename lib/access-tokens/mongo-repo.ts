@@ -1,5 +1,5 @@
 import "server-only";
-import type mongoose from "mongoose";
+import mongoose from "mongoose";
 import { connectDB } from "@/lib/mongodb";
 import { duplicateKeyFields, isDuplicateKeyError } from "@/lib/duplicate-key";
 import type { TokenOrigin } from "@/lib/mcp/tokens";
@@ -209,5 +209,28 @@ export const mongoTokenRepo: TokenRepo = {
     await connectDB();
     const result = await User.updateOne({ _id: userId }, { $set: { accessTokenLimit: limit } });
     return result.matchedCount > 0;
+  },
+
+  async countsByUser(userIds, now) {
+    const valid = [...new Set(userIds.filter((id) => OBJECT_ID.test(id)))];
+    const map = new Map<string, { active: number; total: number }>();
+    if (valid.length === 0) return map;
+    await connectDB();
+    const groups = await AccessToken.aggregate<{ _id: Id; total: number; active: number }>([
+      { $match: { userId: { $in: valid.map((id) => new mongoose.Types.ObjectId(id)) } } },
+      {
+        $group: {
+          _id: "$userId",
+          total: { $sum: 1 },
+          active: {
+            $sum: {
+              $cond: [{ $and: [{ $eq: [{ $ifNull: ["$revokedAt", null] }, null] }, { $gt: ["$expiresAt", now] }] }, 1, 0],
+            },
+          },
+        },
+      },
+    ]);
+    for (const group of groups) map.set(String(group._id), { active: group.active, total: group.total });
+    return map;
   },
 };

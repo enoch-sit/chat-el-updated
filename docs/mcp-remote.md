@@ -201,6 +201,10 @@ accounts' tokens with ids only. Plaintext tokens, hashes and request bodies are
 never logged. The full request and response contract, with every status and
 error code, is in `.agents/tasks/token-dashboard/api-contract.md`.
 
+The admin dashboard at `/admin/access-tokens` is built on these APIs plus
+`GET /api/admin/access-tokens/counts?userIds=<id>,…` (1–200 ids), which returns
+each account's active and total token counts and its effective limit.
+
 ## 8. Operator environment variables
 
 | Variable | Default | Meaning |
