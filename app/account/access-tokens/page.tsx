@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, KeyRound, Loader2 } from "lucide-react";
 import Header from "@/components/Header";
 import { useAuth } from "@/components/AuthProvider";
@@ -25,15 +25,26 @@ type TokenItem = {
   lastUsedAt: string | null;
   revokedAt: string | null;
   status: "active" | "expired" | "revoked";
+  origin?: "user" | "default" | "admin";
+  isDefault?: boolean;
+  createdBy?: { id: string; displayName: string | null; role: string | null } | null;
 };
+
+type LimitInfo = { maxActive: number; active: number };
 
 const COPY = defineCopy({
   "zh-Hant": {
     backToSubjects: "返回科目",
     title: "MCP 存取權杖",
     intro:
-      "建立個人存取權杖，讓 Kiro、Cursor 或 Gemini CLI 透過遠端 MCP 以你的身分上傳 HTML。權杖擁有與你相同的權限，請妥善保管。",
-    staffOnly: "此頁面僅供教師及管理員使用。",
+      "建立個人存取權杖，讓 Kiro、Cursor、Gemini CLI 或 chat-el 命令列工具（環境變數 CHAT_EL_MCP_TOKEN）透過遠端 MCP 以你的身分使用工具。可用的工具取決於你的帳戶角色。權杖擁有與你相同的權限，請妥善保管。",
+    signInRequired: "請先登入。",
+    defaultIssued: "已為你的帳戶建立預設權杖，它只會顯示這一次。",
+    defaultLimit: "已達有效權杖上限，未能建立預設權杖。請先撤銷舊的權杖。",
+    defaultInactive: "預設權杖已撤銷或過期，請建立新的權杖。",
+    activeCount: (active: number, max: number) => `有效權杖：${active} / ${max}`,
+    createdBy: "建立者",
+    defaultBadge: "預設",
     createHeading: "建立權杖",
     nameLabel: "名稱",
     namePlaceholder: "例如：我的筆電 Kiro",
@@ -62,8 +73,14 @@ const COPY = defineCopy({
     backToSubjects: "Back to subjects",
     title: "MCP access tokens",
     intro:
-      "Create a personal access token so Kiro, Cursor or Gemini CLI can upload HTML as you through the remote MCP endpoint. A token has the same permissions as you, so keep it safe.",
-    staffOnly: "This page is for teachers and admins only.",
+      "Create a personal access token so Kiro, Cursor, Gemini CLI or the chat-el CLI (environment variable CHAT_EL_MCP_TOKEN) can use tools as you through the remote MCP endpoint. Which tools you get depends on your account's role. A token has the same permissions as you, so keep it safe.",
+    signInRequired: "Please sign in.",
+    defaultIssued: "A default token was created for your account. It is shown only this once.",
+    defaultLimit: "Your account is at its active-token limit, so no default token was created. Revoke an old token first.",
+    defaultInactive: "Your default token was revoked or has expired. Create a new token.",
+    activeCount: (active: number, max: number) => `Active tokens: ${active} / ${max}`,
+    createdBy: "Created by",
+    defaultBadge: "Default",
     createHeading: "Create a token",
     nameLabel: "Name",
     namePlaceholder: "e.g. Kiro on my laptop",
@@ -163,9 +180,14 @@ export default function AccessTokensPage() {
   const copy = useCopy(COPY);
   const common = useCopy(COMMON_COPY);
   const { locale } = useLocale();
-  const isStaff = user?.role === "admin" || user?.role === "teacher";
+  const signedIn = Boolean(user);
 
   const [items, setItems] = useState<TokenItem[]>([]);
+  const [limit, setLimit] = useState<LimitInfo | null>(null);
+  const [defaultNotice, setDefaultNotice] = useState<"issued" | "limit" | null>(null);
+  // The default token is claimed once per page load; the server issues it at
+  // most once per account, so a repeat claim only answers issued:false.
+  const claimed = useRef(false);
   const [listLoading, setListLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -178,31 +200,65 @@ export default function AccessTokensPage() {
     setEndpoint(`${window.location.origin}${basePath}/api/mcp`);
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     setListLoading(true);
     try {
       const res = await fetch(`${basePath}/api/access-tokens`, { cache: "no-store" });
       if (!res.ok) {
         setError(await readError(res, copy.requestFailed));
-        return;
+        return false;
       }
-      const body = (await res.json()) as { items?: TokenItem[] };
+      const body = (await res.json()) as { items?: TokenItem[]; limit?: LimitInfo };
       setItems(body.items ?? []);
+      setLimit(body.limit ?? null);
+      return true;
     } catch {
       setError(copy.requestFailed);
+      return false;
     } finally {
       setListLoading(false);
     }
   }, [copy.requestFailed]);
 
+  const claimDefault = useCallback(async () => {
+    try {
+      const res = await fetch(`${basePath}/api/access-tokens/default`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        setError(await readError(res, copy.requestFailed));
+        return;
+      }
+      const body = (await res.json()) as { issued?: boolean; token?: string | null; reason?: string };
+      if (body.issued && body.token) {
+        setNewToken(body.token);
+        setDefaultNotice("issued");
+        await load();
+      } else if (body.reason === "limit") {
+        setDefaultNotice("limit");
+      }
+    } catch {
+      setError(copy.requestFailed);
+    }
+  }, [copy.requestFailed, load]);
+
   useEffect(() => {
     if (authLoading) return;
-    if (!isStaff) {
+    if (!signedIn) {
       setListLoading(false);
       return;
     }
-    void load();
-  }, [authLoading, isStaff, load]);
+    void (async () => {
+      const loaded = await load();
+      if (loaded && !claimed.current) {
+        claimed.current = true;
+        await claimDefault();
+      }
+    })();
+  }, [authLoading, signedIn, load, claimDefault]);
 
   async function onCreate(event: React.FormEvent) {
     event.preventDefault();
@@ -221,6 +277,7 @@ export default function AccessTokensPage() {
       }
       const body = (await res.json()) as { token: string };
       setNewToken(body.token);
+      setDefaultNotice(null);
       setName("");
       await load();
     } catch {
@@ -249,6 +306,8 @@ export default function AccessTokensPage() {
     iso ? new Date(iso).toLocaleString(locale === "en" ? "en-GB" : "zh-HK") : copy.never;
 
   const snippets = endpoint ? buildSnippets(endpoint) : [];
+  const defaultItem = items.find((item) => item.isDefault);
+  const defaultInactive = defaultItem !== undefined && defaultItem.status !== "active";
 
   return (
     <>
@@ -275,8 +334,8 @@ export default function AccessTokensPage() {
                 <Loader2 className="size-4 animate-spin" /> {common.loading}
               </span>
             </Notice>
-          ) : !isStaff ? (
-            <Notice>{copy.staffOnly}</Notice>
+          ) : !signedIn ? (
+            <Notice>{copy.signInRequired}</Notice>
           ) : (
             <>
               <p className="text-sm text-[#5a5a5a]">{copy.intro}</p>
@@ -284,6 +343,12 @@ export default function AccessTokensPage() {
               {error && (
                 <div className="rounded-[8px] border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-700">
                   {error}
+                </div>
+              )}
+
+              {(defaultNotice === "limit" || defaultInactive) && (
+                <div className="rounded-[8px] border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+                  {defaultNotice === "limit" ? copy.defaultLimit : copy.defaultInactive}
                 </div>
               )}
 
@@ -328,6 +393,7 @@ export default function AccessTokensPage() {
                 {newToken && (
                   <div className="flex flex-col gap-2 rounded-[8px] border border-amber-300 bg-amber-50 p-3">
                     <span className="text-xs font-semibold text-amber-800">{copy.newToken}</span>
+                    {defaultNotice === "issued" && <p className="text-xs text-amber-800">{copy.defaultIssued}</p>}
                     <div className="flex items-center gap-2">
                       <input
                         readOnly
@@ -343,7 +409,12 @@ export default function AccessTokensPage() {
               </Card>
 
               <Card>
-                <h2 className="text-base font-semibold">{copy.listHeading}</h2>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-base font-semibold">{copy.listHeading}</h2>
+                  {limit && (
+                    <span className="text-xs text-[#5a5a5a]">{copy.activeCount(limit.active, limit.maxActive)}</span>
+                  )}
+                </div>
                 {listLoading ? (
                   <span className="inline-flex items-center gap-2 text-sm text-[#5a5a5a]">
                     <Loader2 className="size-4 animate-spin" /> {common.loading}
@@ -366,6 +437,11 @@ export default function AccessTokensPage() {
                             >
                               {copy.status[item.status]}
                             </span>
+                            {item.isDefault && (
+                              <span className="rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[11px] font-medium text-[#146ef5]">
+                                {copy.defaultBadge}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-[#5a5a5a]">
                             <span className="font-mono">{item.displayPrefix}…</span>
@@ -373,6 +449,12 @@ export default function AccessTokensPage() {
                             {copy.lastUsed}: {formatDate(item.lastUsedAt)}
                             {" · "}
                             {copy.expires}: {formatDate(item.expiresAt)}
+                            {item.createdBy?.displayName && (
+                              <>
+                                {" · "}
+                                {copy.createdBy}: {item.createdBy.displayName}
+                              </>
+                            )}
                           </p>
                         </div>
                         {item.status === "active" && (

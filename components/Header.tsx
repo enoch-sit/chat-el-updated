@@ -71,16 +71,14 @@ export default function Header({ backHref, backLabel }: { backHref?: string; bac
                 {user.role === "teacher" ? copy.roles.teacher : copy.roles.student}
               </span>
             </span>
-            {(user.role === "admin" || user.role === "teacher") && (
-              <Link
-                href="/account/access-tokens"
-                title={headerCopy.mcpTokens}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-              >
-                <KeyRound className="size-4" />
-                <span className="hidden sm:inline">{headerCopy.mcpTokens}</span>
-              </Link>
-            )}
+            <Link
+              href="/account/access-tokens"
+              title={headerCopy.mcpTokens}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+            >
+              <KeyRound className="size-4" />
+              <span className="hidden sm:inline">{headerCopy.mcpTokens}</span>
+            </Link>
             <button
               onClick={logout}
               title={copy.logout}

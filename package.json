@@ -24,7 +24,8 @@
     "test:mcp-http": "tsx scripts/test-mcp-http.ts",
     "test:mcp-html-apps": "tsx scripts/test-mcp-html-apps-stdio.ts && tsx scripts/test-mcp-html-apps-http.ts",
     "test:cli-html-apps": "tsx scripts/test-cli-html-apps.ts",
-    "test:mcp-roles": "tsx scripts/test-mcp-roles.ts"
+    "test:mcp-roles": "tsx scripts/test-mcp-roles.ts",
+    "test:access-tokens": "tsx scripts/test-access-tokens.ts"
   },
   "dependencies": {
     "@ai-sdk/azure": "^3.0.42",

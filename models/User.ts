@@ -95,6 +95,12 @@ export interface IUser extends Document {
    * share a class with them, so a teacher with no class sees no students.
    */
   classes: Types.ObjectId[];
+  /**
+   * Admin override of how many active MCP access tokens this account may hold
+   * (0–50). Null or absent means the role default (ROLE_TOKEN_LIMITS in
+   * lib/mcp/tokens.ts); resolve it with effectiveTokenLimit().
+   */
+  accessTokenLimit?: number | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -147,6 +153,8 @@ const UserSchema = new Schema<IUser>(
       default: [],
       index: true,
     },
+    // Null = the role default; see IUser.accessTokenLimit.
+    accessTokenLimit: { type: Number, min: 0, max: 50, default: null },
   },
   { timestamps: true }
 );

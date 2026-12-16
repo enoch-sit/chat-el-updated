@@ -17,6 +17,22 @@ export const TOKEN_EXPIRY_DAYS = [7, 30, 90, 365] as const;
 export const DEFAULT_EXPIRY_DAYS = 90;
 export const MAX_ACTIVE_TOKENS = 10;
 export const MCP_SCOPE = "mcp";
+/** Default number of active tokens per account, by role. MAX_ACTIVE_TOKENS is the admin/teacher value. */
+export const ROLE_TOKEN_LIMITS = { admin: MAX_ACTIVE_TOKENS, teacher: MAX_ACTIVE_TOKENS, student: 5 } as const;
+/** Upper bound of an admin's per-account override (User.accessTokenLimit). */
+export const MAX_TOKEN_LIMIT = 50;
+/** Name of the token every account is issued once, on its first claim. */
+export const DEFAULT_TOKEN_NAME = "預設權杖";
+/** How a token came to exist: created by its owner, the account's default token, or created by an admin. */
+export const TOKEN_ORIGINS = ["user", "default", "admin"] as const;
+export type TokenOrigin = (typeof TOKEN_ORIGINS)[number];
+/** The active-token limit: the account's override when it is an integer, else the role default. */
+export function effectiveTokenLimit(
+  role: keyof typeof ROLE_TOKEN_LIMITS,
+  override: number | null | undefined,
+): number {
+  return typeof override === "number" && Number.isInteger(override) ? override : ROLE_TOKEN_LIMITS[role];
+}
 
 /** lastUsedAt is written at most this often per token. */
 const TOUCH_INTERVAL_MS = 5 * 60 * 1000;
