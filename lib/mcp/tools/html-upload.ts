@@ -44,6 +44,10 @@ export interface HtmlUploadBackend {
 export interface McpToolContext {
   htmlUpload: HtmlUploadBackend;
   htmlApps: HtmlAppsBackend;
+  /** Tools the caller's role may see (lib/mcp/role-filter.ts); absent or null means all. */
+  allowedTools?(): Promise<ReadonlySet<string> | null>;
+  /** Caller's role, for the "Tool not available" message. */
+  role?: string;
 }
 
 export interface HtmlUploadToolOptions {

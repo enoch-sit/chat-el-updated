@@ -9,9 +9,13 @@
  *                      the same access rules as in the browser.
  *   - dryRunApiCaller  returns the request it would send, with no network and
  *                      no sign-in.
+ *
+ * fetchRole reads the account's role (GET /api/auth/me) so the stdio server
+ * can list only that role's tools.
  */
 
 import { unwrapApiResponse, type ApiCall, type ApiCaller } from "../../lib/mcp/tools/html-apps";
+import { isMcpRole, type McpRole } from "../../lib/mcp/tool-access";
 import { getSessionCookie, send, type ClientConfig } from "./html-upload";
 
 function routeOf(call: ApiCall): string {
@@ -45,6 +49,25 @@ function redactBody(body: unknown): unknown {
     if (typeof value === "string") out[key] = `<${new TextEncoder().encode(value).length} bytes of HTML>`;
   }
   return out;
+}
+
+/**
+ * The signed-in account's role from GET /api/auth/me, or null on any failure
+ * (no credentials, network, non-2xx, bad JSON). Never throws.
+ */
+export async function fetchRole(config: ClientConfig): Promise<McpRole | null> {
+  try {
+    const cookie = await getSessionCookie(config);
+    const res = await send(config, "/api/auth/me", { method: "GET" }, cookie);
+    // Read the body either way so the connection is released before exit.
+    const text = await res.text();
+    if (!res.ok) return null;
+    const body: unknown = JSON.parse(text);
+    const role = body && typeof body === "object" ? (body as Record<string, unknown>).role : undefined;
+    return isMcpRole(role) ? role : null;
+  } catch {
+    return null;
+  }
 }
 
 function authOf(config: ClientConfig): string | null {

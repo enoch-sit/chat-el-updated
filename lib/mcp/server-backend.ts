@@ -10,10 +10,12 @@ import { verifyToken, type TokenRecord, type TokenStore } from "./tokens";
 import type { AuthResult, McpPrincipal } from "./http";
 import type { McpToolContext } from "./tools/html-upload";
 import { serverHtmlAppsBackend } from "./server-html-apps";
+import { toolsForRole } from "./tool-access";
 
 /**
  * Real data layer for the remote MCP endpoint: the Mongo token store, request
- * authentication and the in-process tool backend. Wired only by
+ * authentication (admin, teacher and student tokens) and the in-process tool
+ * backend, whose context carries the role's visible tool set. Wired only by
  * app/api/mcp/route.ts, which is the sole caller of authenticateMcpRequest, so
  * an access token authenticates /api/mcp and nothing else.
  *
@@ -80,11 +82,8 @@ export async function authenticateMcpRequest(bearer: string | null): Promise<Aut
     console.warn(`[mcp] auth rejected reason=owner status=${access.status} token=${record.id}`);
     return { ok: false, status: access.status, message: access.message };
   }
-  if (access.role === "student") {
-    console.warn(`[mcp] auth rejected reason=role token=${record.id}`);
-    return { ok: false, status: 403, message: "MCP access is limited to teachers and admins" };
-  }
-
+  // Every role is accepted; the role (read from the database on every request)
+  // picks the visible tool set, and each backend re-checks access itself.
   return { ok: true, principal: { userId: access.userId, tokenId: record.id, role: access.role } };
 }
 
@@ -130,5 +129,7 @@ export function serverToolContext(principal: McpPrincipal): McpToolContext {
       },
     },
     htmlApps: serverHtmlAppsBackend(principal.userId),
+    role: principal.role,
+    allowedTools: async () => toolsForRole(principal.role),
   };
 }

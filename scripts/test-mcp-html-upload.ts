@@ -40,7 +40,8 @@ function check(label: string, ok: boolean, detail?: unknown) {
 async function startStub(): Promise<{ url: string; hits: () => number; close: () => void }> {
   let count = 0;
   const server = http.createServer((req, res) => {
-    count++;
+    // The stdio server's role lookup (GET /api/auth/me) is not an upload call.
+    if (!req.url?.startsWith("/api/auth/me")) count++;
     req.resume();
     setTimeout(() => {
       res.writeHead(403, { "Content-Type": "application/json" });

@@ -10,7 +10,8 @@
  * Three ways in:
  *   - api.handle(userId, call)        direct (HTTP MCP test)
  *   - startFakeCustomToolsServer(api) a node:http stub on 127.0.0.1, user from
- *                                     `Cookie: session=<userId>` (stdio, CLI)
+ *                                     `Cookie: session=<userId>` (stdio, CLI);
+ *                                     { authMe: true } adds GET /api/auth/me
  *   - fakeHtmlAppsBackend(api, id)    an HtmlAppsBackend over handle()
  *
  * Never import server-only modules here: tsx runs this file.
@@ -442,9 +443,20 @@ export function createFakeCustomToolsApi(): FakeCustomToolsApi {
   };
 }
 
+export interface FakeServerOptions {
+  /**
+   * Serve GET /api/auth/me (200 { role, username, displayName } for the cookie's
+   * fixture user, 401 otherwise). Off by default: the path then answers 404
+   * "Not found" like any other non-custom-tools path, so the stdio server lists
+   * every tool. Either way the lookup is not recorded in api.requests.
+   */
+  authMe?: boolean;
+}
+
 /** The fake behind a local HTTP server (127.0.0.1, random port). */
 export async function startFakeCustomToolsServer(
   api: FakeCustomToolsApi,
+  options: FakeServerOptions = {},
 ): Promise<{ url: string; close(): Promise<void> }> {
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -453,6 +465,20 @@ export async function startFakeCustomToolsServer(
       void (async () => {
         const url = new URL(req.url ?? "/", "http://127.0.0.1");
         const cookie = /(?:^|;\s*)session=([^;]+)/.exec(req.headers.cookie ?? "");
+        const sessionUser = cookie ? decodeURIComponent(cookie[1]) : null;
+        // Answered here, outside api.handle, so api.requests keeps listing only
+        // custom-tools calls (the suites assert "no request" on it).
+        if (req.method === "GET" && url.pathname === "/api/auth/me") {
+          const found = sessionUser ? usersById.get(sessionUser) : undefined;
+          const me = !options.authMe
+            ? notFound()
+            : found
+              ? ok({ role: found.viewer.role, username: found.name, displayName: found.name })
+              : err(401, "未登錄", "unauthorized");
+          res.writeHead(me.status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(me.body));
+          return;
+        }
         const raw = Buffer.concat(chunks).toString("utf8");
         let body: unknown;
         try {
@@ -461,7 +487,7 @@ export async function startFakeCustomToolsServer(
           body = null;
         }
         const query = url.search ? Object.fromEntries(url.searchParams) : undefined;
-        const result = await api.handle(cookie ? decodeURIComponent(cookie[1]) : null, {
+        const result = await api.handle(sessionUser, {
           method: (req.method ?? "GET") as ApiCall["method"],
           path: url.pathname,
           ...(query ? { query } : {}),

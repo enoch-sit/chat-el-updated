@@ -2,13 +2,15 @@ import { createMcpServer } from "@/lib/mcp/server";
 import { createMcpHttpHandler } from "@/lib/mcp/http";
 import type { McpToolContext } from "@/lib/mcp/tools/html-upload";
 import { MCP_INSTRUCTIONS, mcpTools } from "@/lib/mcp/tools";
+import { roleFilterOptions } from "@/lib/mcp/role-filter";
 import { authenticateMcpRequest, serverToolContext } from "@/lib/mcp/server-backend";
 
 /**
  * Remote MCP endpoint (Streamable HTTP, protocol 2026-07-28 plus the legacy
  * `initialize` era). Authenticated by personal access tokens
  * (`Authorization: Bearer celpat_...`, managed at /account/access-tokens), not
- * by the session cookie. proxy.ts skips this path (see its matcher), so every
+ * by the session cookie. Admin, teacher and student tokens are accepted; each
+ * sees only its role's tools. proxy.ts skips this path (see its matcher), so every
  * check happens here, in lib/mcp/http.ts.
  *
  * Env: MCP_ALLOWED_ORIGINS (comma-separated origins allowed when a request
@@ -25,6 +27,8 @@ const server = createMcpServer<McpToolContext>({
   tools: mcpTools({}),
   exposeUnexpectedErrors: false,
   onUnexpectedError: (err, tool) => console.error("[mcp] tool", tool, err),
+  // tools/list and tools/call follow the token owner's role (lib/mcp/tool-access.ts).
+  ...roleFilterOptions,
 });
 
 function allowedOrigins(): string[] {

@@ -41,6 +41,14 @@ export interface McpServerOptions<Ctx> {
   /** stdio: true (local user sees "Unexpected error: <message>"); HTTP: false ("Internal error"). */
   exposeUnexpectedErrors: boolean;
   onUnexpectedError?(err: unknown, toolName: string): void;
+  /**
+   * Names of the tools this caller may see and call; null means all. Resolved
+   * once per tools/list or tools/call. Hidden tools are left out of tools/list
+   * and refused with -32003 before dispatch.
+   */
+  visibleTools?(ctx: Ctx): Promise<ReadonlySet<string> | null>;
+  /** Caller label for the -32003 message, e.g. "student"; empty omits it. */
+  describeCaller?(ctx: Ctx): string;
 }
 
 export interface McpServer<Ctx> {
@@ -64,11 +72,31 @@ export function createMcpServer<Ctx>(options: McpServerOptions<Ctx>): McpServer<
   const definitions = handlers.map((h) => h.definition);
   const byName = new Map(handlers.map((h) => [h.definition.name, h]));
 
+  async function visibleSet(ctx: Ctx): Promise<ReadonlySet<string> | null> {
+    return options.visibleTools ? options.visibleTools(ctx) : null;
+  }
+
+  /** Sorted definitions this caller may see, and whether a filter applied. */
+  async function listTools(ctx: Ctx): Promise<{ tools: ToolDefinition[]; filtered: boolean }> {
+    const set = await visibleSet(ctx);
+    if (set === null) return { tools: definitions, filtered: false };
+    return { tools: definitions.filter((d) => set.has(d.name)), filtered: true };
+  }
+
   /** tools/call for both eras. Unknown tools and bad params are protocol errors; failures are tool results. */
   async function toolsCall(params: Params, ctx: Ctx) {
     const name = params.name;
     const handler = typeof name === "string" ? byName.get(name) : undefined;
     if (!handler) throw new RpcError(ERR.invalidParams, `Unknown tool: ${String(name)}`);
+    const set = await visibleSet(ctx);
+    if (set !== null && !set.has(handler.definition.name)) {
+      const role = options.describeCaller?.(ctx) ?? "";
+      throw new RpcError(
+        ERR.forbidden,
+        `Tool not available for your account${role ? ` (role: ${role})` : ""}: ${handler.definition.name}`,
+        { tool: handler.definition.name, role },
+      );
+    }
     const args = params.arguments ?? {};
     if (!isObject(args)) throw new RpcError(ERR.invalidParams, "arguments must be an object");
 
@@ -110,9 +138,12 @@ export function createMcpServer<Ctx>(options: McpServerOptions<Ctx>): McpServer<
       case "server/discover":
         result = { supportedVersions: MODERN_VERSIONS, capabilities: CAPABILITIES, instructions, ...CACHE_HINTS };
         break;
-      case "tools/list":
-        result = { tools: definitions, ...CACHE_HINTS };
+      case "tools/list": {
+        // A filtered list differs per caller, so shared caches must not reuse it.
+        const { tools, filtered } = await listTools(ctx);
+        result = filtered ? { tools, ttlMs: CACHE_HINTS.ttlMs, cacheScope: "private" } : { tools, ...CACHE_HINTS };
         break;
+      }
       case "tools/call":
         result = await toolsCall(params, ctx);
         break;
@@ -129,7 +160,7 @@ export function createMcpServer<Ctx>(options: McpServerOptions<Ctx>): McpServer<
       case "ping":
         return {};
       case "tools/list":
-        return { tools: definitions };
+        return { tools: (await listTools(ctx)).tools };
       case "tools/call":
         return toolsCall(params, ctx);
       default:

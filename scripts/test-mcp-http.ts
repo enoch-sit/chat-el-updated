@@ -444,7 +444,7 @@ async function tokenCases() {
   const vr = await verifyToken(failing, stale, new Date());
   check("touch failure does not fail verification", vr.ok === true);
 
-  check("info log line per dispatched request", logs.some((l) => /^\[mcp\] tools\/call upload_html_diagram user=teacher-1 token=tok-active era=modern status=200 \d+ms$/.test(l)), logs.slice(-5));
+  check("info log line per dispatched request", logs.some((l) => /^\[mcp\] tools\/call upload_html_diagram user=teacher-1 token=tok-active role=teacher era=modern status=200 \d+ms$/.test(l)), logs.slice(-5));
   check("no token string in any log line", logs.every((l) => [...allTokens, scopeless, stale].every((t) => !l.includes(t))));
   check("no Authorization header or html in any log line", logs.every((l) => !/Bearer|<p>/.test(l)));
 }

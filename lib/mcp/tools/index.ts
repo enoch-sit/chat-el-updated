@@ -18,4 +18,5 @@ export function mcpTools(options: HtmlUploadToolOptions): ToolHandler<McpToolCon
   return [...htmlUploadTools(options), ...htmlAppsTools(options)];
 }
 
-export const MCP_INSTRUCTIONS = `${HTML_UPLOAD_INSTRUCTIONS} ${HTML_APPS_INSTRUCTIONS}`;
+export const MCP_INSTRUCTIONS =
+  `${HTML_UPLOAD_INSTRUCTIONS} ${HTML_APPS_INSTRUCTIONS}` + " tools/list shows the tools your account's role can use.";

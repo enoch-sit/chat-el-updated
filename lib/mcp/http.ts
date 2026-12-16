@@ -26,7 +26,7 @@ import type { McpToolContext } from "./tools/html-upload";
 export interface McpPrincipal {
   userId: string;
   tokenId: string;
-  role: "admin" | "teacher";
+  role: "admin" | "teacher" | "student";
 }
 
 export type AuthResult = { ok: true; principal: McpPrincipal } | { ok: false; status: 401 | 403; message: string };
@@ -179,7 +179,7 @@ export function createMcpHttpHandler(deps: McpHttpDeps): McpHttpHandler {
       return rpcError(403, ERR.forbidden, auth.message);
     }
     const { principal } = auth;
-    const who = `user=${principal.userId} token=${principal.tokenId}`;
+    const who = `user=${principal.userId} token=${principal.tokenId} role=${principal.role}`;
 
     // 4. Content-Type.
     if (!(req.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) {

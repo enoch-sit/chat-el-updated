@@ -7,7 +7,8 @@
  * generate_html_app, update_html_app, delete_html_app, get_html_app_sharing,
  * share_html_app, get_html_app_assignments, assign_html_app. The app tools call
  * /api/custom-tools/** with the user's cookie (scripts/lib/html-apps.ts), so
- * the server decides access per account.
+ * the server decides access per account. tools/list shows only the tools of
+ * the account's role (lib/mcp/tool-access.ts), read from GET /api/auth/me.
  *
  * The upload logic is shared with the CLI in scripts/lib/html-upload.ts; see
  * that file for auth and server settings.
@@ -48,7 +49,9 @@ import { createMcpServer, type LegacyState } from "../lib/mcp/server";
 import { appsBackend } from "../lib/mcp/tools/html-apps";
 import type { McpToolContext } from "../lib/mcp/tools/html-upload";
 import { MCP_INSTRUCTIONS, mcpTools } from "../lib/mcp/tools/index";
-import { fetchApiCaller } from "./lib/html-apps";
+import { roleFilterOptions } from "../lib/mcp/role-filter";
+import { toolsForRole, type McpRole } from "../lib/mcp/tool-access";
+import { fetchApiCaller, fetchRole } from "./lib/html-apps";
 import { loadEnv } from "./lib/load-env";
 import { configFromEnv, loadHtml, postDiagram, postMaterial } from "./lib/html-upload";
 
@@ -67,6 +70,7 @@ const server = createMcpServer<McpToolContext>({
   }),
   exposeUnexpectedErrors: true,
   onUnexpectedError: (err) => console.error(`[${SERVER_NAME}]`, err),
+  ...roleFilterOptions,
 });
 
 // configFromEnv() is read per call so an edited .env.local or env takes effect
@@ -77,6 +81,22 @@ const context: McpToolContext = {
     addMaterial: (input) => postMaterial(configFromEnv(), input),
   },
   htmlApps: appsBackend((call) => fetchApiCaller(configFromEnv())(call)),
+  // Role from GET /api/auth/me on every tools/list and tools/call (no cache, so
+  // a role change applies at once). On failure all tools are listed; the web
+  // API still checks the role on every call.
+  allowedTools: async () => {
+    let role: McpRole | null = null;
+    try {
+      role = await fetchRole(configFromEnv());
+    } catch {
+      role = null;
+    }
+    if (!role) {
+      console.error(`[${SERVER_NAME}] role lookup failed; listing all tools (the server still checks every call)`);
+      return null;
+    }
+    return toolsForRole(role);
+  },
 };
 
 /** One process, one client: the legacy handshake state lives for the whole process. */
@@ -128,7 +148,14 @@ function main() {
   // let stdout drain, then exit.
   rl.on("close", () => {
     void Promise.allSettled([...inFlight]).then(() => {
-      process.stdout.write("", () => process.exit(0));
+      // Let the event loop drain instead of calling process.exit() at once: on
+      // Windows, exiting while fetch sockets are still closing aborts Node
+      // (UV_HANDLE_CLOSING assertion). The unref'd timer forces the exit if
+      // something keeps the loop alive.
+      process.stdout.write("", () => {
+        process.exitCode = 0;
+        setTimeout(() => process.exit(0), 2000).unref();
+      });
     });
   });
 }
