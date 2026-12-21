@@ -22,7 +22,7 @@ const AUTHORIZE_PATH = "/api/mcp/oauth/authorize";
 
 /** Same shape as the working aiep Gemini callback, with this host in the suffix. */
 const GEMINI_REDIRECT =
-  "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-108967871521330362840-aifite_eduhk_hk";
+  "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-5c2e1cad6398fe58a56627a9";
 
 const DISCOVERY_PATHS = [
   "/.well-known/oauth-protected-resource/api/mcp",

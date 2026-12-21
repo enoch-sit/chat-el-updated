@@ -9,6 +9,7 @@ import {
   authorizationServerMetadata,
   logSafeOauthFields,
   protectedResourceMetadata,
+  pkceS256,
   publicOrigin,
   redirectAllowed,
   wwwAuthenticate,
@@ -25,7 +26,7 @@ function check(label: string, ok: boolean, detail?: unknown) {
 
 const origin = "https://aifite.eduhk.hk";
 const geminiRedirect =
-  "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-108967871521330362840-aifite_eduhk_hk";
+  "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-5c2e1cad6398fe58a56627a9";
 
 console.log("oauth discovery:");
 const as = authorizationServerMetadata(origin);
@@ -80,6 +81,12 @@ const req = new Request("http://app:3000/.well-known/oauth-authorization-server"
   headers: { host: "aifite.eduhk.hk", "x-forwarded-proto": "https" },
 });
 check("forwarded proto and host win over the container URL", publicOrigin(req) === origin, publicOrigin(req));
+
+console.log("pkce:");
+check(
+  "S256 matches the RFC 7636 example",
+  pkceS256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") === "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+);
 
 if (failures) {
   console.log(`\n${failures} check(s) failed`);

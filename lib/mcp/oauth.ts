@@ -1,12 +1,10 @@
 /**
- * OAuth discovery and Gemini callback logging for /api/mcp.
- *
- * Turn 1 of the Gemini connection: advertise OAuth, accept dynamic client
- * registration, and log the redirect URIs Gemini actually sends. Sign-in and
- * token issue come after those URIs are known from the logs.
+ * OAuth discovery, PKCE helpers, and Gemini callback logging for /api/mcp.
  *
  * Never log client secrets, tokens, codes, PKCE verifiers, or passwords.
  */
+
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const MCP_RESOURCE_PATH = "/api/mcp";
 export const OAUTH_REGISTER_PATH = "/api/mcp/oauth/register";
@@ -138,4 +136,56 @@ export function hostOf(uri: unknown): string {
   } catch {
     return "unparsable";
   }
+}
+
+export const PKCE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
+export const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
+export const ACCESS_TTL_SEC = 3600;
+export const REFRESH_TTL_SEC = 30 * 24 * 60 * 60;
+export const CODE_TTL_MS = 5 * 60 * 1000;
+export const REQUEST_TTL_MS = 10 * 60 * 1000;
+
+export function sha256Hex(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+export function pkceS256(verifier: string): string {
+  return createHash("sha256").update(verifier, "utf8").digest("base64url");
+}
+
+export function randomUrlToken(bytes = 32): string {
+  return randomBytes(bytes).toString("base64url");
+}
+
+export function secretsEqual(left: string, right: string): boolean {
+  const a = createHash("sha256").update(left, "utf8").digest();
+  const b = createHash("sha256").update(right, "utf8").digest();
+  return timingSafeEqual(a, b);
+}
+
+export function htmlEscape(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] ?? ch);
+}
+
+export function htmlResponse(status: number, html: string): Response {
+  return new Response(html, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+      "X-Frame-Options": "DENY",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+export function redirectWithParams(redirectUri: string, params: Record<string, string>): Response {
+  const url = new URL(redirectUri);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  return new Response(null, {
+    status: 302,
+    headers: { Location: url.toString(), "Cache-Control": "no-store" },
+  });
 }
