@@ -4,6 +4,7 @@ import type { McpToolContext } from "@/lib/mcp/tools/html-upload";
 import { MCP_INSTRUCTIONS, mcpTools } from "@/lib/mcp/tools";
 import { roleFilterOptions } from "@/lib/mcp/role-filter";
 import { authenticateMcpRequest, serverToolContext } from "@/lib/mcp/server-backend";
+import { publicOrigin, wwwAuthenticate } from "@/lib/mcp/oauth";
 
 /**
  * Remote MCP endpoint (Streamable HTTP, protocol 2026-07-28 plus the legacy
@@ -56,8 +57,16 @@ const handler = createMcpHttpHandler({
   log: { info: console.info, warn: console.warn, error: console.error },
 });
 
+async function withOauthChallenge(req: Request, res: Response): Promise<Response> {
+  if (res.status !== 401) return res;
+  const headers = new Headers(res.headers);
+  const invalidToken = Boolean(req.headers.get("authorization"));
+  headers.set("WWW-Authenticate", wwwAuthenticate(publicOrigin(req), invalidToken));
+  return new Response(res.body, { status: res.status, headers });
+}
+
 export async function POST(req: Request) {
-  return handler.POST(req);
+  return withOauthChallenge(req, await handler.POST(req));
 }
 
 export async function GET(req: Request) {
