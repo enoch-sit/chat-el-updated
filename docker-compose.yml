@@ -121,6 +121,13 @@ services:
       EDCONNECT_CLIENT_SECRET: ${EDCONNECT_CLIENT_SECRET-}
       EDCONNECT_REDIRECT_URI: ${EDCONNECT_REDIRECT_URI-}
       EDCONNECT_ENABLED: ${EDCONNECT_ENABLED-}
+      # Azure Speech for 老師自訂工具 apps (lib/speech/config.ts). Server only:
+      # never NEXT_PUBLIC_. Empty when unset, which turns speech off (apps see
+      # ChatElSpeech.isAvailable() === false). Read per request, so a change
+      # needs a restart of this service, not an image rebuild.
+      AZURE_SPEECH_KEY: ${AZURE_SPEECH_KEY-}
+      AZURE_SPEECH_REGION: ${AZURE_SPEECH_REGION-}
+      AZURE_SPEECH_ENDPOINT: ${AZURE_SPEECH_ENDPOINT-}
     healthcheck:
       test:
         [

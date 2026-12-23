@@ -9,6 +9,7 @@ import { SurveyTemplate } from "@/models/SurveyTemplate";
 import { requireAdmin } from "@/lib/admin-auth";
 import { ALL_SUBJECTS, type Subject } from "@/models/User";
 import { sanitizeDisabledTopics, sanitizeEnabledTopics } from "@/lib/topics";
+import { parseSharePolicyPatch, resolveSharePolicy } from "@/lib/share-control";
 
 function sanitizeSubjects(input: unknown): Subject[] {
   if (!Array.isArray(input)) return [];
@@ -33,6 +34,19 @@ export async function PATCH(
     const school = await School.findById(id);
     if (!school) {
       return NextResponse.json({ error: "學校不存在" }, { status: 404 });
+    }
+
+    // App share policy: validated before any other write (User.updateMany
+    // below), so a 400 leaves the school and its users unchanged. Only the
+    // fields present are set; no app document is touched (read-time policy).
+    if (body.appSharePolicy !== undefined) {
+      const policy = parseSharePolicyPatch(body.appSharePolicy);
+      if (!policy.ok) {
+        return NextResponse.json({ error: policy.message, code: "validation" }, { status: 400 });
+      }
+      for (const [key, value] of Object.entries(policy.set)) {
+        school.set(`appSharePolicy.${key}`, value);
+      }
     }
 
     if (typeof body.name === "string" && body.name.trim()) {
@@ -75,6 +89,7 @@ export async function PATCH(
       disabledTopics: school.disabledTopics,
       enabledTopics: school.enabledTopics,
       active: school.active,
+      appSharePolicy: resolveSharePolicy(school.toObject().appSharePolicy),
     });
   } catch (err) {
     console.error("[admin/schools/[id]:PATCH]", err);

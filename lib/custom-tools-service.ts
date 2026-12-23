@@ -2,7 +2,7 @@ import "server-only";
 import mongoose from "mongoose";
 import { after } from "next/server";
 import {
-  colleagueTeacherIds,
+  colleagueTeachers,
   gateDenied,
   jsonError,
   loadAppForViewer,
@@ -10,12 +10,15 @@ import {
   ownerOf,
   parseAssignments,
   parseToolFields,
+  runtimeContextFor,
+  storedShareOf,
   subjectFromRequest,
   SUMMARY_FIELDS,
   toAppRecord,
   toItem,
   toSummary,
   type LeanTool,
+  type RuntimeContext,
 } from "@/lib/custom-tools-server";
 import {
   accessSource,
@@ -26,7 +29,17 @@ import {
   type AppViewer,
 } from "@/lib/custom-tools-policy";
 import { CUSTOM_TOOL_DEFAULT_COLOR, CUSTOM_TOOL_DEFAULT_ICON, CUSTOM_TOOLS_TOPIC } from "@/lib/custom-tools";
-import { pickShareableClassIds, shareableClasses } from "@/lib/diagram-sharing";
+import { shareableClasses, type ShareableClass } from "@/lib/diagram-sharing";
+import { appChangedFields, buildManagementEvent } from "@/lib/app-logs/api-log-record";
+import { deferApiLog, deleteAppLogs, viewerActor } from "@/lib/app-logs/api-log";
+import {
+  buildShareSettingsResponse,
+  DEFAULT_SHARE_CONTROLS,
+  parseSharePatch,
+  type SchoolSharePolicy,
+  type StoredShare,
+} from "@/lib/share-control";
+import { loadSharePolicy } from "@/lib/share-control-server";
 import type { GenerateAppDeps } from "@/lib/html-app-generation";
 import { HTML_GEN_DEPLOYMENT, htmlGenModel } from "@/lib/html-generation-core";
 import { getLocale } from "@/lib/i18n/server";
@@ -49,6 +62,19 @@ import { User, type Subject, type UserRole } from "@/models/User";
 
 type Oid = mongoose.Types.ObjectId;
 type Assignment = NonNullable<LeanTool["assignments"]>[number];
+
+/** What every new app stores: not shared, no assignments, default share controls. */
+const NEW_APP_SHARE_FIELDS = {
+  sharedWithStudents: false,
+  sharedClassIds: [],
+  sharedWithColleagues: false,
+  assignments: [],
+  sharePaused: DEFAULT_SHARE_CONTROLS.sharePaused,
+  shareStartsAt: DEFAULT_SHARE_CONTROLS.shareStartsAt,
+  shareEndsAt: DEFAULT_SHARE_CONTROLS.shareEndsAt,
+  speechEnabled: DEFAULT_SHARE_CONTROLS.speechEnabled,
+  customLoggingEnabled: DEFAULT_SHARE_CONTROLS.customLoggingEnabled,
+};
 
 /** Which subjects the caller may view and create apps in (GET /api/custom-tools/subjects). */
 export async function listSubjects(viewer: AppViewer): Promise<Response> {
@@ -73,9 +99,19 @@ export async function listApps(viewer: AppViewer, subjectParam: unknown): Promis
     const denied = gateDenied(viewer, subject.subject);
     if (denied) return denied;
   }
-  const colleagues = viewer.role === "admin" ? [] : await colleagueTeacherIds(viewer.schoolId);
-  const filter = readFilter(viewer, subject.subject, { colleagueTeacherIds: colleagues });
+  const now = new Date();
+  const [colleagues, policy] =
+    viewer.role === "admin"
+      ? [{ ids: [], classIds: {} }, null]
+      : await Promise.all([colleagueTeachers(viewer.schoolId), loadSharePolicy(viewer.schoolId)]);
+  const filter = readFilter(
+    viewer,
+    subject.subject,
+    { colleagueTeacherIds: colleagues.ids, colleagueTeacherClassIds: colleagues.classIds, sharePolicy: policy },
+    now,
+  );
   if (!filter) return Response.json({ items: [] });
+  const rt: RuntimeContext = { now, callerPolicy: viewer.schoolId ? policy : null };
   const docs = await CustomTool.find(filter)
     .sort({ subject: 1, group: 1, title: 1 })
     .select(SUMMARY_FIELDS)
@@ -87,11 +123,11 @@ export async function listApps(viewer: AppViewer, subjectParam: unknown): Promis
   const items = docs.flatMap((doc) => {
     const owner = ownerOf(owners, doc.userId);
     const record = toAppRecord(doc, owner);
-    const perms = permissionsFor(viewer, record);
-    const source = accessSource(viewer, record);
+    const perms = permissionsFor(viewer, record, now);
+    const source = accessSource(viewer, record, now);
     // The filter and the predicate are proven equal; this only guards drift.
     if (!perms.canRead || !source) return [];
-    return [toSummary(doc, perms, source, owner)];
+    return [toSummary(doc, perms, source, owner, rt)];
   });
   return Response.json({ items });
 }
@@ -115,115 +151,181 @@ export async function createApp(viewer: AppViewer, rawBody: unknown): Promise<Re
     ...parsed.value,
     subject,
     userId: viewer.userId,
-    sharedWithStudents: false,
-    sharedClassIds: [],
-    sharedWithColleagues: false,
-    assignments: [],
+    ...NEW_APP_SHARE_FIELDS,
   });
   const doc = created.toObject() as unknown as LeanTool;
+  const now = new Date();
   const owners = await loadOwners([viewer.userId], { withSchoolNames: viewer.role === "admin" });
   const owner = ownerOf(owners, viewer.userId);
   const record = toAppRecord(doc, owner);
-  const perms = permissionsFor(viewer, record);
+  const perms = permissionsFor(viewer, record, now);
+  const rt = await runtimeContextFor(viewer, now);
   return Response.json(
-    { item: toItem(doc, perms, accessSource(viewer, record) ?? "own", owner) },
+    { item: toItem(doc, perms, accessSource(viewer, record, now) ?? "own", owner, rt) },
     { status: 201 },
   );
 }
 
 /** One app with its HTML and the caller's permissions (GET /api/custom-tools/[id]). */
 export async function getApp(viewer: AppViewer, id: string): Promise<Response> {
-  const loaded = await loadAppForViewer(viewer, id);
+  const now = new Date();
+  const loaded = await loadAppForViewer(viewer, id, now);
   if (!loaded.ok) return loaded.response;
-  return Response.json({ item: toItem(loaded.doc, loaded.perms, loaded.source, loaded.owner) });
+  const rt = await runtimeContextFor(viewer, now);
+  return Response.json({ item: toItem(loaded.doc, loaded.perms, loaded.source, loaded.owner, rt) });
 }
 
 /** Edit an app's fields; needs `canEdit` (PATCH /api/custom-tools/[id]). */
 export async function updateApp(viewer: AppViewer, id: string, body: unknown): Promise<Response> {
-  const loaded = await loadAppForViewer(viewer, id);
+  const now = new Date();
+  const loaded = await loadAppForViewer(viewer, id, now);
   if (!loaded.ok) return loaded.response;
   if (!loaded.perms.canEdit) return jsonError("無權修改此應用", 403, "forbidden");
   const parsed = parseToolFields(body, true);
   if (!parsed.ok) return jsonError(parsed.error, 400, "validation");
+  const changedFields = appChangedFields(loaded.doc, parsed.value);
   const doc = await CustomTool.findByIdAndUpdate(
     loaded.doc._id,
     { $set: parsed.value },
     { returnDocument: "after" },
   ).lean<LeanTool | null>();
   if (!doc) return jsonError("Not found", 404, "not_found");
-  return Response.json({ item: toItem(doc, loaded.perms, loaded.source, loaded.owner) });
+  if (changedFields.length > 0) {
+    deferApiLog(
+      buildManagementEvent({
+        appId: String(doc._id),
+        subject: doc.subject ?? "math",
+        kind: "app",
+        operation: "app.update",
+        changedFields,
+      }),
+      viewerActor(viewer),
+    );
+  }
+  const rt = await runtimeContextFor(viewer, now);
+  return Response.json({ item: toItem(doc, loaded.perms, loaded.source, loaded.owner, rt) });
 }
 
-/** Delete an app; needs `canDelete` (DELETE /api/custom-tools/[id]). */
+/** Delete an app and its logs; needs `canDelete` (DELETE /api/custom-tools/[id], MCP delete_html_app). */
 export async function deleteApp(viewer: AppViewer, id: string): Promise<Response> {
   const loaded = await loadAppForViewer(viewer, id);
   if (!loaded.ok) return loaded.response;
   if (!loaded.perms.canDelete) return jsonError("無權刪除此應用", 403, "forbidden");
   const doc = await CustomTool.findByIdAndDelete(loaded.doc._id);
   if (!doc) return jsonError("Not found", 404, "not_found");
+  deleteAppLogs(String(doc._id));
   return Response.json({ id: String(doc._id), deleted: true });
 }
 
 const ADMIN_CREATED = "管理員建立的應用請使用指派";
 
-/** The 分享 dialog's data; needs `canShare` (GET /api/custom-tools/[id]/share). */
-export async function getAppSharing(viewer: AppViewer, id: string): Promise<Response> {
-  const loaded = await loadAppForViewer(viewer, id);
-  if (!loaded.ok) return loaded.response;
-  if (!loaded.perms.canShare) return jsonError("無權分享此應用", 403, "forbidden");
-  const { doc } = loaded;
-  const { schoolId, classes, teacherClassIds } = await shareableClasses(String(doc.userId));
-  if (schoolId === null) return jsonError(ADMIN_CREATED, 400, "validation");
-  const listed = new Set(classes.map((c) => c.id));
-  const source = doc.sharedClassIds?.length ? doc.sharedClassIds : teacherClassIds;
-  return Response.json({
-    classes,
-    selectedClassIds: source.map(String).filter((cid) => listed.has(cid)),
-    sharedWithStudents: !!doc.sharedWithStudents,
-    sharedWithColleagues: !!doc.sharedWithColleagues,
+/**
+ * The app, its shareable classes and the owner's school policy, for both
+ * share handlers. Under own_classes only the classes the owner teaches are
+ * listed (and shareable).
+ */
+async function loadShareContext(
+  viewer: AppViewer,
+  id: string,
+  now: Date,
+): Promise<
+  | {
+      ok: true;
+      doc: LeanTool;
+      policy: SchoolSharePolicy;
+      classes: ShareableClass[];
+      ownerClassIds: string[];
+    }
+  | { ok: false; response: Response }
+> {
+  const loaded = await loadAppForViewer(viewer, id, now);
+  if (!loaded.ok) return loaded;
+  if (!loaded.perms.canShare) return { ok: false, response: jsonError("無權分享此應用", 403, "forbidden") };
+  const { schoolId, classes, teacherClassIds } = await shareableClasses(String(loaded.doc.userId));
+  if (schoolId === null) return { ok: false, response: jsonError(ADMIN_CREATED, 400, "validation") };
+  // loadOwners read the owner's school policy with the owner; it is the same
+  // school shareableClasses used.
+  const policy = loaded.owner.sharePolicy;
+  const ownerClassIds = teacherClassIds.map(String);
+  const taught = new Set(ownerClassIds);
+  const listed = policy.studentShareScope === "own_classes" ? classes.filter((c) => taught.has(c.id)) : classes;
+  return { ok: true, doc: loaded.doc, policy, classes: listed, ownerClassIds };
+}
+
+function shareResponse(
+  ctx: { policy: SchoolSharePolicy; classes: ShareableClass[]; ownerClassIds: string[] },
+  doc: LeanTool,
+  stored: StoredShare,
+  now: Date,
+) {
+  return buildShareSettingsResponse({
+    id: String(doc._id),
+    classes: ctx.classes,
+    stored,
+    policy: ctx.policy,
+    ownerClassIds: ctx.ownerClassIds,
+    now,
   });
 }
 
-/** Change pupil / colleague sharing; needs `canShare` (PATCH /api/custom-tools/[id]/share). */
+/** The share dialog's data; needs `canShare` (GET /api/custom-tools/[id]/share). */
+export async function getAppSharing(viewer: AppViewer, id: string): Promise<Response> {
+  const now = new Date();
+  const ctx = await loadShareContext(viewer, id, now);
+  if (!ctx.ok) return ctx.response;
+  return Response.json(shareResponse(ctx, ctx.doc, storedShareOf(ctx.doc), now));
+}
+
+/**
+ * Change any of pupil / colleague sharing, pause, the share window and the
+ * runtime switches; needs `canShare` (PATCH /api/custom-tools/[id]/share).
+ * Only supplied fields change. Returns the GET shape plus `id` and
+ * `sharedClassIds`.
+ */
 export async function updateAppSharing(viewer: AppViewer, id: string, rawBody: unknown): Promise<Response> {
-  const loaded = await loadAppForViewer(viewer, id);
-  if (!loaded.ok) return loaded.response;
-  if (!loaded.perms.canShare) return jsonError("無權分享此應用", 403, "forbidden");
-  const body = rawBody as {
-    sharedWithStudents?: unknown;
-    classIds?: unknown;
-    sharedWithColleagues?: unknown;
-  } | null;
-  if (typeof body?.sharedWithStudents !== "boolean") {
-    return jsonError("sharedWithStudents is required", 400, "validation");
+  const now = new Date();
+  const ctx = await loadShareContext(viewer, id, now);
+  if (!ctx.ok) return ctx.response;
+  const stored = storedShareOf(ctx.doc);
+  const parsed = parseSharePatch({
+    body: rawBody,
+    stored,
+    policy: ctx.policy,
+    shareableClassIds: ctx.classes.map((c) => c.id),
+    now,
+  });
+  if (!parsed.ok) return jsonError(parsed.message, parsed.status, parsed.code);
+  const update = parsed.update;
+  if (Object.keys(update).length === 0) return Response.json(shareResponse(ctx, ctx.doc, stored, now));
+  const set: Record<string, unknown> = {};
+  if (update.sharedWithStudents !== undefined) set.sharedWithStudents = update.sharedWithStudents;
+  if (update.sharedClassIds !== undefined) {
+    set.sharedClassIds = update.sharedClassIds.map((cid) => new mongoose.Types.ObjectId(cid));
   }
-  if (body.sharedWithColleagues !== undefined && typeof body.sharedWithColleagues !== "boolean") {
-    return jsonError("sharedWithColleagues must be a boolean", 400, "validation");
-  }
-  const { schoolId, classes } = await shareableClasses(String(loaded.doc.userId));
-  if (schoolId === null) return jsonError(ADMIN_CREATED, 400, "validation");
-  const update: Record<string, unknown> = { sharedWithStudents: body.sharedWithStudents };
-  if (body.sharedWithColleagues !== undefined) update.sharedWithColleagues = body.sharedWithColleagues;
-  if (body.sharedWithStudents) {
-    if (!Array.isArray(body.classIds)) return jsonError("請選擇要分享的班別", 400, "validation");
-    const chosen = pickShareableClassIds(body.classIds, classes);
-    if (chosen.length === 0) return jsonError("請選擇最少一個本校班別", 400, "validation");
-    update.sharedClassIds = chosen;
-  }
+  if (update.sharedWithColleagues !== undefined) set.sharedWithColleagues = update.sharedWithColleagues;
+  if (update.sharePaused !== undefined) set.sharePaused = update.sharePaused;
+  if (update.shareStartsAt !== undefined) set.shareStartsAt = update.shareStartsAt;
+  if (update.shareEndsAt !== undefined) set.shareEndsAt = update.shareEndsAt;
+  if (update.speechEnabled !== undefined) set.speechEnabled = update.speechEnabled;
+  if (update.customLoggingEnabled !== undefined) set.customLoggingEnabled = update.customLoggingEnabled;
   const doc = await CustomTool.findByIdAndUpdate(
-    loaded.doc._id,
-    { $set: update },
+    ctx.doc._id,
+    { $set: set },
     { returnDocument: "after" },
   ).lean<LeanTool | null>();
   if (!doc) return jsonError("Not found", 404, "not_found");
-  return Response.json({
-    id: String(doc._id),
-    sharedWithStudents: !!doc.sharedWithStudents,
-    sharedClassIds: (doc.sharedClassIds ?? []).map(String),
-    sharedWithColleagues: !!doc.sharedWithColleagues,
-  });
+  deferApiLog(
+    buildManagementEvent({
+      appId: String(doc._id),
+      subject: doc.subject ?? "math",
+      kind: "share",
+      operation: "share.update",
+      changes: parsed.changes,
+    }),
+    viewerActor(viewer),
+  );
+  return Response.json(shareResponse(ctx, doc, storedShareOf(doc), now));
 }
-
 /**
  * Labels each target, flags the ones that no longer exist, and warns about
  * targets whose school has the subject disabled or the topic closed (they
@@ -336,15 +438,27 @@ export async function replaceAppAssignments(viewer: AppViewer, id: string, rawBo
     { returnDocument: "after" },
   ).lean<LeanTool | null>();
   if (!doc) return jsonError("Not found", 404, "not_found");
+  deferApiLog(
+    buildManagementEvent({
+      appId: String(doc._id),
+      subject: doc.subject ?? "math",
+      kind: "app",
+      operation: "assignments.update",
+      targetCount: parsed.value.length,
+    }),
+    viewerActor(viewer),
+  );
   return Response.json(await describe(doc.subject ?? "math", doc.assignments ?? []));
 }
 
 /** The caller's item view of a stored app (permissions, source, owner). */
 async function itemFor(viewer: AppViewer, doc: LeanTool) {
+  const now = new Date();
   const owners = await loadOwners([doc.userId], { withSchoolNames: viewer.role === "admin" });
   const owner = ownerOf(owners, doc.userId);
   const record = toAppRecord(doc, owner);
-  return toItem(doc, permissionsFor(viewer, record), accessSource(viewer, record) ?? "own", owner);
+  const rt = await runtimeContextFor(viewer, now);
+  return toItem(doc, permissionsFor(viewer, record, now), accessSource(viewer, record, now) ?? "own", owner, rt);
 }
 
 /**
@@ -382,10 +496,7 @@ export function generateAppDeps(opts: {
         html: fields.html,
         subject: fields.subject,
         userId: viewer.userId,
-        sharedWithStudents: false,
-        sharedClassIds: [],
-        sharedWithColleagues: false,
-        assignments: [],
+        ...NEW_APP_SHARE_FIELDS,
       });
       return itemFor(viewer, created.toObject() as unknown as LeanTool);
     },
@@ -397,6 +508,17 @@ export function generateAppDeps(opts: {
         { returnDocument: "after" },
       ).lean<LeanTool | null>();
       if (!doc) throw new Error(`custom tool ${id} disappeared before saving`);
+      // An AI rewrite of a saved app changes its content like PATCH does.
+      deferApiLog(
+        buildManagementEvent({
+          appId: String(doc._id),
+          subject: doc.subject ?? "math",
+          kind: "app",
+          operation: "app.update",
+          changedFields: title ? ["html", "title"] : ["html"],
+        }),
+        viewerActor(viewer),
+      );
       return itemFor(viewer, doc);
     },
     recordUsage(subject, usage) {

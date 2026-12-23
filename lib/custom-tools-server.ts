@@ -29,6 +29,20 @@ import {
   type AppRecord,
   type AppViewer,
 } from "@/lib/custom-tools-policy";
+import {
+  DEFAULT_SHARE_POLICY,
+  effectiveAudience,
+  effectiveCustomLogging,
+  effectiveShareState,
+  resolveShareControls,
+  resolveSharePolicy,
+  speechRuntimeAllowed,
+  type CreatorShare,
+  type SchoolSharePolicy,
+  type ShareState,
+  type StoredShare,
+} from "@/lib/share-control";
+import { loadSharePolicy } from "@/lib/share-control-server";
 import type { SubjectValue } from "@/lib/subjects";
 import { CustomTool } from "@/models/CustomTool";
 import { User, type UserRole } from "@/models/User";
@@ -111,11 +125,23 @@ export function gateDenied(viewer: AppViewer, subject: SubjectValue): Response |
  * their old audience.
  */
 export async function colleagueTeacherIds(schoolId: string | null): Promise<string[]> {
-  if (!schoolId) return [];
+  return (await colleagueTeachers(schoolId)).ids;
+}
+
+/**
+ * The teachers at the school now, plus the classes each one teaches (needed
+ * by readFilter under the own_classes share policy), in one User query.
+ */
+export async function colleagueTeachers(
+  schoolId: string | null,
+): Promise<{ ids: string[]; classIds: Record<string, string[]> }> {
+  if (!schoolId) return { ids: [], classIds: {} };
   const teachers = await User.find({ role: "teacher", school: schoolId })
-    .select({ _id: 1 })
-    .lean<{ _id: mongoose.Types.ObjectId }[]>();
-  return teachers.map((t) => String(t._id));
+    .select({ _id: 1, classes: 1 })
+    .lean<{ _id: mongoose.Types.ObjectId; classes?: mongoose.Types.ObjectId[] }[]>();
+  const classIds: Record<string, string[]> = {};
+  for (const t of teachers) classIds[String(t._id)] = (t.classes ?? []).map(String);
+  return { ids: teachers.map((t) => String(t._id)), classIds };
 }
 
 export interface OwnerInfo {
@@ -126,9 +152,20 @@ export interface OwnerInfo {
   authorSchoolId: string | null;
   /** Filled only when asked for (admin views). */
   schoolName?: string;
+  /** The owner's User.classes as strings ([] for non-teachers). */
+  classIds: string[];
+  /** The share policy of the owner's school (defaults without a school). */
+  sharePolicy: SchoolSharePolicy;
 }
 
-const UNKNOWN_OWNER: OwnerInfo = { name: "未知用戶", role: null, schoolId: null, authorSchoolId: null };
+const UNKNOWN_OWNER: OwnerInfo = {
+  name: "未知用戶",
+  role: null,
+  schoolId: null,
+  authorSchoolId: null,
+  classIds: [],
+  sharePolicy: { ...DEFAULT_SHARE_POLICY },
+};
 
 /** Creator details for a set of apps, in one User query (plus one School query for admins). */
 export async function loadOwners(
@@ -139,16 +176,27 @@ export async function loadOwners(
   const owners = new Map<string, OwnerInfo>();
   if (ids.length === 0) return owners;
   const users = await User.find({ _id: { $in: ids } })
-    .select({ displayName: 1, role: 1, school: 1 })
-    .lean<{ _id: mongoose.Types.ObjectId; displayName?: string; role: UserRole; school: mongoose.Types.ObjectId | null }[]>();
-  let schoolNames = new Map<string, string>();
-  if (opts.withSchoolNames) {
-    const schoolIds = [...new Set(users.filter((u) => u.school).map((u) => String(u.school)))];
-    if (schoolIds.length > 0) {
-      const schools = await School.find({ _id: { $in: schoolIds } })
-        .select({ name: 1 })
-        .lean<{ _id: mongoose.Types.ObjectId; name: string }[]>();
-      schoolNames = new Map(schools.map((s) => [String(s._id), s.name]));
+    .select({ displayName: 1, role: 1, school: 1, classes: 1 })
+    .lean<
+      {
+        _id: mongoose.Types.ObjectId;
+        displayName?: string;
+        role: UserRole;
+        school: mongoose.Types.ObjectId | null;
+        classes?: mongoose.Types.ObjectId[];
+      }[]
+    >();
+  // One School query for the owners' share policies (and names, for admins).
+  const schoolNames = new Map<string, string>();
+  const policies = new Map<string, SchoolSharePolicy>();
+  const schoolIds = [...new Set(users.filter((u) => u.school).map((u) => String(u.school)))];
+  if (schoolIds.length > 0) {
+    const schools = await School.find({ _id: { $in: schoolIds } })
+      .select({ name: 1, appSharePolicy: 1 })
+      .lean<{ _id: mongoose.Types.ObjectId; name: string; appSharePolicy?: unknown }[]>();
+    for (const s of schools) {
+      schoolNames.set(String(s._id), s.name);
+      policies.set(String(s._id), resolveSharePolicy(s.appSharePolicy));
     }
   }
   for (const u of users) {
@@ -159,6 +207,8 @@ export async function loadOwners(
       schoolId,
       authorSchoolId: u.role === "teacher" ? schoolId : null,
       ...(opts.withSchoolNames ? { schoolName: schoolId ? (schoolNames.get(schoolId) ?? "") : "" } : {}),
+      classIds: u.role === "teacher" ? (u.classes ?? []).map(String) : [],
+      sharePolicy: (schoolId ? policies.get(schoolId) : undefined) ?? { ...DEFAULT_SHARE_POLICY },
     });
   }
   return owners;
@@ -187,10 +237,16 @@ export interface LeanTool {
   sharedClassIds?: mongoose.Types.ObjectId[];
   sharedWithColleagues?: boolean;
   assignments?: { kind: AppTargetKind; id: mongoose.Types.ObjectId; roles: AppAudienceRole[] }[];
+  sharePaused?: boolean;
+  shareStartsAt?: Date | null;
+  shareEndsAt?: Date | null;
+  speechEnabled?: boolean;
+  customLoggingEnabled?: boolean;
   updatedAt: Date;
 }
 
 export function toAppRecord(doc: LeanTool, owner: OwnerInfo): AppRecord {
+  const controls = resolveShareControls(doc);
   return {
     subject: doc.subject,
     userId: doc.userId,
@@ -199,7 +255,41 @@ export function toAppRecord(doc: LeanTool, owner: OwnerInfo): AppRecord {
     sharedClassIds: (doc.sharedClassIds ?? []).map(String),
     sharedWithColleagues: !!doc.sharedWithColleagues,
     assignments: (doc.assignments ?? []).map((a) => ({ kind: a.kind, id: String(a.id), roles: a.roles ?? [] })),
+    sharePaused: controls.sharePaused,
+    shareStartsAt: controls.shareStartsAt,
+    shareEndsAt: controls.shareEndsAt,
+    authorSharePolicy: owner.sharePolicy,
+    authorClassIds: owner.classIds,
   };
+}
+
+/** The creator share of a stored app, with ids as strings. */
+export function creatorShareOf(doc: LeanTool): CreatorShare {
+  return {
+    sharedWithStudents: !!doc.sharedWithStudents,
+    sharedClassIds: (doc.sharedClassIds ?? []).map(String),
+    sharedWithColleagues: !!doc.sharedWithColleagues,
+  };
+}
+
+/** Creator share plus share controls of a stored app (defaults for missing fields). */
+export function storedShareOf(doc: LeanTool): StoredShare {
+  return { ...creatorShareOf(doc), ...resolveShareControls(doc) };
+}
+
+/**
+ * The per-request context for share state and runtime flags: one `now`, and
+ * the caller's own school policy (null for admins and callers without a
+ * school), which custom logging also needs.
+ */
+export interface RuntimeContext {
+  now: Date;
+  callerPolicy: SchoolSharePolicy | null;
+}
+
+/** The caller's runtime context; reads the caller's school policy. */
+export async function runtimeContextFor(viewer: AppViewer, now: Date = new Date()): Promise<RuntimeContext> {
+  return { now, callerPolicy: viewer.schoolId ? await loadSharePolicy(viewer.schoolId) : null };
 }
 
 /**
@@ -209,6 +299,7 @@ export function toAppRecord(doc: LeanTool, owner: OwnerInfo): AppRecord {
 export async function loadAppForViewer(
   viewer: AppViewer,
   rawId: string,
+  now: Date = new Date(),
 ): Promise<
   | { ok: true; doc: LeanTool; perms: AppPermissions; source: AppSource; owner: OwnerInfo }
   | { ok: false; response: Response }
@@ -221,10 +312,35 @@ export async function loadAppForViewer(
   const owners = await loadOwners([doc.userId], { withSchoolNames: viewer.role === "admin" });
   const owner = ownerOf(owners, doc.userId);
   const record = toAppRecord(doc, owner);
-  const perms = permissionsFor(viewer, record);
-  const source = accessSource(viewer, record);
+  const perms = permissionsFor(viewer, record, now);
+  const source = accessSource(viewer, record, now);
   if (!perms.canRead || !source) return notFound;
   return { ok: true, doc, perms, source, owner };
+}
+
+/** The app's share state at `now` (owner school policy and classes applied). */
+export function shareStateOf(doc: LeanTool, owner: OwnerInfo, now: Date): ShareState {
+  const audience = effectiveAudience(creatorShareOf(doc), owner.sharePolicy, owner.classIds);
+  return effectiveShareState(audience, resolveShareControls(doc), now);
+}
+
+/** Speech and custom logging as they apply to this caller. */
+export function runtimeOf(
+  doc: LeanTool,
+  perms: AppPermissions,
+  owner: OwnerInfo,
+  rt: RuntimeContext,
+): { speech: boolean; customLogging: boolean } {
+  const controls = resolveShareControls(doc);
+  return {
+    speech: speechRuntimeAllowed(controls, perms.canEdit),
+    customLogging: effectiveCustomLogging({
+      saved: true,
+      controls,
+      ownerPolicy: owner.sharePolicy,
+      callerPolicy: rt.callerPolicy,
+    }),
+  };
 }
 
 export function toSummary(
@@ -232,6 +348,7 @@ export function toSummary(
   perms: AppPermissions,
   source: AppSource,
   owner: OwnerInfo,
+  rt: RuntimeContext,
 ): CustomToolSummary {
   return {
     id: String(doc._id),
@@ -249,6 +366,7 @@ export function toSummary(
     source,
     permissions: perms,
     ...(perms.canAssign ? { assignmentCount: (doc.assignments ?? []).length } : {}),
+    ...(perms.canShare ? { shareState: shareStateOf(doc, owner, rt.now) } : {}),
     updatedAt: new Date(doc.updatedAt).toISOString(),
   };
 }
@@ -258,8 +376,13 @@ export function toItem(
   perms: AppPermissions,
   source: AppSource,
   owner: OwnerInfo,
+  rt: RuntimeContext,
 ): CustomToolItem {
-  return { ...toSummary(doc, perms, source, owner), html: doc.html ?? "" };
+  return {
+    ...toSummary(doc, perms, source, owner, rt),
+    runtime: runtimeOf(doc, perms, owner, rt),
+    html: doc.html ?? "",
+  };
 }
 
 export const SUMMARY_FIELDS = {
@@ -274,6 +397,11 @@ export const SUMMARY_FIELDS = {
   sharedClassIds: 1,
   sharedWithColleagues: 1,
   assignments: 1,
+  sharePaused: 1,
+  shareStartsAt: 1,
+  shareEndsAt: 1,
+  speechEnabled: 1,
+  customLoggingEnabled: 1,
   updatedAt: 1,
 } as const;
 

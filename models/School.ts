@@ -2,6 +2,17 @@ import { Schema, Document } from "mongoose";
 import { defineModel } from "@/lib/mongoose-model";
 import { Subject } from "@/models/User";
 
+/**
+ * How teachers at a school may share 老師自訂工具 apps. Every field is
+ * optional; a missing field reads as DEFAULT_SHARE_POLICY in
+ * lib/share-control.ts, so existing schools need no migration.
+ */
+export interface ISchoolAppSharePolicy {
+  studentShareScope?: "school_classes" | "own_classes" | "disabled";
+  allowColleagueShare?: boolean;
+  allowCustomLogging?: boolean;
+}
+
 export interface ISchool extends Document {
   /** Human readable school name, e.g. "聖保羅書院" */
   name: string;
@@ -25,9 +36,20 @@ export interface ISchool extends Document {
   enabledTopics: string[];
   /** Whether the school is active. Disabled schools block all their users. */
   active: boolean;
+  /** Optional app share policy; missing fields read as the defaults. */
+  appSharePolicy?: ISchoolAppSharePolicy;
   createdAt: Date;
   updatedAt: Date;
 }
+
+const AppSharePolicySchema = new Schema<ISchoolAppSharePolicy>(
+  {
+    studentShareScope: { type: String, enum: ["school_classes", "own_classes", "disabled"] },
+    allowColleagueShare: { type: Boolean },
+    allowCustomLogging: { type: Boolean },
+  },
+  { _id: false },
+);
 
 const SchoolSchema = new Schema<ISchool>(
   {
@@ -55,6 +77,9 @@ const SchoolSchema = new Schema<ISchool>(
       default: [],
     },
     active: { type: Boolean, default: true },
+    // No defaults inside: saving a school for another reason never writes a
+    // policy object. Defaults are applied by resolveSharePolicy at read time.
+    appSharePolicy: { type: AppSharePolicySchema, default: undefined },
   },
   { timestamps: true }
 );

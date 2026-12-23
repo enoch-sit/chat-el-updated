@@ -92,6 +92,24 @@ interface UsageReport {
   byModel: UsageRow[];
   byUser: UsageUserRow[];
   schools: { id: string; name: string; code: string }[];
+  /** Azure Speech use by 老師自訂工具 apps (see lib/speech/usage-query.ts). */
+  speech?: SpeechReport;
+}
+
+interface SpeechTotals {
+  requests: number;
+  ttsCharacters: number;
+  recognitionSeconds: number;
+  pronunciationSeconds: number;
+  estimatedCostUsd: number | null;
+}
+
+interface SpeechReport {
+  ratesConfigured: boolean;
+  summary: SpeechTotals & { activeUsers: number };
+  byUser: (SpeechTotals & { userId: string; username: string; displayName: string; roleLabel: string; schoolName: string | null })[];
+  bySchool: (SpeechTotals & { key: string; label: string })[];
+  bySubject: (SpeechTotals & { key: string; label: string })[];
 }
 
 interface DetailRecord {
@@ -757,6 +775,8 @@ export default function TokenUsagePage() {
 
           <TrendChart trend={report?.trend ?? []} />
 
+          {report?.speech && <SpeechCard speech={report.speech} />}
+
           {/* Breakdown */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -831,6 +851,82 @@ export default function TokenUsagePage() {
         </>
       )}
     </div>
+  );
+}
+
+function formatMinutes(seconds: number): string {
+  return `${(seconds / 60).toLocaleString("en-US", { maximumFractionDigits: 1 })} 分鐘`;
+}
+
+function formatSpeechCost(cost: number | null, ratesConfigured: boolean): string {
+  if (cost === null) return ratesConfigured ? "—" : "未設定單價";
+  return formatCost(cost);
+}
+
+/** Azure Speech totals for 老師自訂工具 apps, using the page's filters. */
+function SpeechCard({ speech }: { speech: SpeechReport }) {
+  const s = speech.summary;
+  const tables: { title: string; rows: (SpeechTotals & { key: string; label: string })[] }[] = [
+    {
+      title: "用戶",
+      rows: speech.byUser.slice(0, 10).map((u) => ({
+        ...u,
+        key: u.userId,
+        label: `${u.displayName || u.username}${u.roleLabel ? `（${u.roleLabel}）` : ""}`,
+      })),
+    },
+    { title: "學校", rows: speech.bySchool.slice(0, 10) },
+    { title: "科目", rows: speech.bySubject.slice(0, 10) },
+  ];
+  return (
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle className="text-sm font-medium text-muted-foreground">語音用量（Azure Speech，估算）</CardTitle>
+        <div className="flex items-center gap-2">
+          <Badge variant="outline">估算 / estimate</Badge>
+          {!speech.ratesConfigured && <Badge variant="secondary">未設定單價</Badge>}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <MiniStat label="朗讀字數（TTS）" value={formatTokens(s.ttsCharacters)} />
+          <MiniStat label="語音辨識" value={formatMinutes(s.recognitionSeconds)} />
+          <MiniStat label="發音評估" value={formatMinutes(s.pronunciationSeconds)} />
+          <MiniStat label="估算成本" value={formatSpeechCost(s.estimatedCostUsd, speech.ratesConfigured)} />
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {formatTokens(s.requests)} 次請求 · {formatTokens(s.activeUsers)} 位用戶
+        </p>
+        {s.requests > 0 && (
+          <div className="grid gap-4 lg:grid-cols-3">
+            {tables.map((t) => (
+              <div key={t.title} className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t.title}</TableHead>
+                      <TableHead className="text-right">字數</TableHead>
+                      <TableHead className="text-right">辨識</TableHead>
+                      <TableHead className="text-right">評估</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {t.rows.map((r) => (
+                      <TableRow key={r.key}>
+                        <TableCell className="max-w-[160px] truncate">{r.label}</TableCell>
+                        <TableCell className="text-right tabular-nums">{formatTokens(r.ttsCharacters)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{formatMinutes(r.recognitionSeconds)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{formatMinutes(r.pronunciationSeconds)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

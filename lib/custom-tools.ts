@@ -4,6 +4,7 @@
 // before uploading, and the API uses the same values to validate what it is
 // sent. Do NOT import mongoose or anything server-only here.
 
+import type { ShareState } from "@/lib/share-control";
 import { SUBJECTS, type SubjectValue } from "@/lib/subjects";
 
 /** Topic key of 老師自訂工具 under every subject (see lib/topics.ts). */
@@ -43,6 +44,12 @@ export type ApiErrorCode =
   | "validation"
   | "too_large"
   | "generation_failed"
+  | "speech_unavailable"
+  | "rate_limited"
+  | "quota_exceeded"
+  | "speech_failed"
+  | "policy_restricted"
+  | "logging_disabled"
   | "internal";
 
 /** A JSON error response with body `{ error, code }`. */
@@ -139,11 +146,15 @@ export interface CustomToolSummary {
   permissions: AppPermissions;
   /** Admins only: how many assignment targets the app has. */
   assignmentCount?: number;
+  /** Present when the caller may share the app: its share state now. */
+  shareState?: ShareState;
   updatedAt: string;
 }
 
 /** One tool with its HTML, from GET /api/custom-tools/[id]. */
 export interface CustomToolItem extends CustomToolSummary {
+  /** Speech and custom logging as they apply to the caller right now. */
+  runtime: { speech: boolean; customLogging: boolean };
   html: string;
 }
 

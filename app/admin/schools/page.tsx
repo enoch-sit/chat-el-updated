@@ -32,6 +32,8 @@ import {
   topicKey,
 } from "@/lib/topics";
 import { basePath } from "@/lib/utils";
+import { SchoolSharePolicyFields } from "@/components/admin/SchoolSharePolicyFields";
+import { DEFAULT_SHARE_POLICY, type SchoolSharePolicy } from "@/lib/share-control";
 
 interface SchoolRow {
   id: string;
@@ -43,6 +45,8 @@ interface SchoolRow {
   /** Default-closed (測試中) topics opened for this school. */
   enabledTopics: string[];
   active: boolean;
+  /** Resolved by the API (defaults for missing fields). */
+  appSharePolicy?: SchoolSharePolicy;
   userCount: number;
 }
 
@@ -64,6 +68,7 @@ export default function SchoolsPage() {
   // The exception: 測試中 topics are closed unless listed here.
   const [enabledTopics, setEnabledTopics] = useState<string[]>([]);
   const [active, setActive] = useState(true);
+  const [sharePolicy, setSharePolicy] = useState<SchoolSharePolicy>({ ...DEFAULT_SHARE_POLICY });
   const closedTopics = effectiveDisabledTopics(disabledTopics, enabledTopics);
 
   async function load() {
@@ -102,6 +107,7 @@ export default function SchoolsPage() {
     setDisabledTopics(s.disabledTopics ?? []);
     setEnabledTopics(s.enabledTopics ?? []);
     setActive(s.active);
+    setSharePolicy(s.appSharePolicy ?? { ...DEFAULT_SHARE_POLICY });
     setError(null);
     setDialogOpen(true);
   }
@@ -138,6 +144,8 @@ export default function SchoolsPage() {
           disabledTopics,
           enabledTopics,
           active,
+          // The share policy is edited on existing schools only.
+          ...(isEdit ? { appSharePolicy: sharePolicy } : {}),
         }),
       });
       if (!res.ok) {
@@ -388,6 +396,8 @@ export default function SchoolsPage() {
               />
               <Label htmlFor="school-active">啟用學校</Label>
             </div>
+
+            {editing && <SchoolSharePolicyFields value={sharePolicy} onChange={setSharePolicy} />}
 
             {error && <p className="text-sm text-destructive">{error}</p>}
           </DialogBody>

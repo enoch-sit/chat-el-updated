@@ -4,6 +4,7 @@ import { TokenUsage } from "@/models/TokenUsage";
 import { User } from "@/models/User";
 import type { SessionPayload } from "@/lib/session";
 import { topicFromEndpoint } from "@/lib/usage-topics";
+import type { UsageIdentity } from "@/lib/usage-identity";
 
 /**
  * The shape of the `usage` object returned by the AI SDK (`result.usage`).
@@ -82,6 +83,36 @@ function toNonNegativeInt(value: number | null | undefined): number {
 }
 
 /**
+ * Who a usage record belongs to: the live User document (the session JWT can
+ * be up to 7 days stale), falling back to the session values. Shared by
+ * TokenUsage and SpeechUsage. The caller connects to the database first.
+ */
+export async function resolveUsageIdentity(session: SessionPayload): Promise<UsageIdentity> {
+  let schoolId = session.schoolId ?? null;
+  let schoolName = session.schoolName ?? null;
+  let displayName = session.displayName ?? null;
+  let role: string | null = session.role ?? null;
+
+  try {
+    const user = await User.findById(session.userId)
+      .populate<{ school: { _id: unknown; name: string } | null }>("school", "name")
+      .select("displayName role school")
+      .lean();
+    if (user) {
+      displayName = user.displayName ?? displayName;
+      role = user.role ?? role;
+      const school = user.school as unknown as { _id: unknown; name: string } | null;
+      schoolId = school ? String(school._id) : null;
+      schoolName = school ? school.name : null;
+    }
+  } catch {
+    // Fall back to the session values already assigned above.
+  }
+
+  return { displayName, role, schoolId, schoolName };
+}
+
+/**
  * Persist one token-usage record.
  *
  * Call this inside `after(...)` so it never blocks the response. It swallows
@@ -107,27 +138,7 @@ export async function recordTokenUsage({
 
     await connectDB();
 
-    // Prefer the live User document — the session JWT can be up to 7 days stale.
-    let schoolId = session.schoolId ?? null;
-    let schoolName = session.schoolName ?? null;
-    let displayName = session.displayName ?? null;
-    let role: string | null = session.role ?? null;
-
-    try {
-      const user = await User.findById(session.userId)
-        .populate<{ school: { _id: unknown; name: string } | null }>("school", "name")
-        .select("displayName role school")
-        .lean();
-      if (user) {
-        displayName = user.displayName ?? displayName;
-        role = user.role ?? role;
-        const school = user.school as unknown as { _id: unknown; name: string } | null;
-        schoolId = school ? String(school._id) : null;
-        schoolName = school ? school.name : null;
-      }
-    } catch {
-      // Fall back to the session values already assigned above.
-    }
+    const { displayName, role, schoolId, schoolName } = await resolveUsageIdentity(session);
 
     const inputTokens = toNonNegativeInt(usage.inputTokens);
     const cachedInputTokens = Math.min(

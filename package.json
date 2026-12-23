@@ -16,6 +16,8 @@
     "backfill:token-usage": "tsx scripts/backfill-token-usage.ts",
     "backfill:custom-tool-subject": "tsx scripts/backfill-custom-tool-subject.ts",
     "check:custom-tools": "tsx scripts/checks/custom-tools-access.ts && tsx scripts/checks/html-app-generation.ts",
+    "check:speech": "tsx scripts/checks/speech.ts",
+    "check:app-hub": "tsx scripts/checks/app-hub.ts",
     "migrate:student-data-access": "tsx scripts/migrate-student-data-access.ts",
     "migrate:material-templates": "tsx scripts/migrate-material-templates.ts",
     "upload:html": "tsx scripts/upload-html.ts",
@@ -65,6 +67,8 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/three": "^0.184.0",
+    "@xmldom/xmldom": "^0.9.12",
+    "fast-check": "^4.11.1",
     "tailwindcss": "^4",
     "tsx": "^4.20.5",
     "typescript": "^5"

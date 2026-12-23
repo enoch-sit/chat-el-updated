@@ -27,10 +27,11 @@ import {
   Variable,
   Wrench,
   X,
+  LayoutGrid,
 } from "lucide-react";
 import { ChatAttachmentPreview } from "@/components/ChatAttachmentPreview";
 import { ChatAvatar } from "@/components/ChatAvatar";
-import { DiagramShareDialog } from "@/components/DiagramShareDialog";
+import { AppShareControlDialog } from "@/components/custom-tools/AppShareControlDialog";
 import { useAuth } from "@/components/AuthProvider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -56,8 +57,16 @@ import {
   type CustomToolItem,
   type CustomToolSummary,
 } from "@/lib/custom-tools";
+import type { ShareState } from "@/lib/share-control";
 import type { SubjectValue } from "@/lib/subjects";
 import { injectFullscreenShim, sanitizeAiToolHtml } from "@/app/math/_components/diagram-runtime";
+import { injectSpeechShim } from "@/components/custom-tools/speech/speech-shim";
+import { useSpeechBridge } from "@/components/custom-tools/speech/useSpeechBridge";
+import { injectLogShim } from "@/components/custom-tools/log/log-shim";
+import { useLogBridge } from "@/components/custom-tools/log/useLogBridge";
+import { RecordingPanel } from "@/components/custom-tools/speech/RecordingPanel";
+import { SPEECH_PANEL_COPY } from "@/components/custom-tools/speech/speech-copy";
+import { SPEECH_STARTER_PROMPT_EN } from "@/lib/speech/prompt";
 import { useCopy, useLocale } from "@/components/LocaleProvider";
 import { COMMON_COPY } from "@/lib/i18n/common";
 import { defineCopy } from "@/lib/i18n/config";
@@ -94,8 +103,12 @@ const COPY = defineCopy({
     needHtml: "請上傳或輸入工具的 HTML。",
     share: "分享",
     shared: "已分享",
-    shareTitle: "選擇班別分享給學生",
-    sharedTitle: "已分享給學生，點擊更改班別或取消分享",
+    sharePaused: "已暫停",
+    shareScheduled: "已排程",
+    shareExpired: "已過期",
+    myApps: "我的應用",
+    shareTitle: "分享設定：學生、本校老師、時段及功能",
+    sharedTitle: "已分享，點擊更改分享設定",
     saveBeforeShare: "保存後才可以分享",
     shareDescription: "選擇哪些班別的學生可以在「老師自訂工具」看到這個工具。可選本校本學年的任何班別。",
     unsavedConfirm: "這個工具有未保存的修改，確定要離開嗎？",
@@ -154,8 +167,12 @@ const COPY = defineCopy({
     needHtml: "Please upload or type the tool's HTML.",
     share: "Share",
     shared: "Shared",
-    shareTitle: "Choose classes to share with",
-    sharedTitle: "Shared with pupils. Click to change classes or stop sharing",
+    sharePaused: "Paused",
+    shareScheduled: "Scheduled",
+    shareExpired: "Expired",
+    myApps: "My apps",
+    shareTitle: "Share controls: pupils, teachers, time window and features",
+    sharedTitle: "Shared. Click to change the share controls",
     saveBeforeShare: "Save the tool before sharing it",
     shareDescription:
       "Choose which classes can see this tool in Teacher Tools. You can pick any class at your school this school year.",
@@ -234,6 +251,16 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
 
+/** A short FNV-1a hash, so a new iframe document gets a new speech frame key. */
+function hashString(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${text.length}-${(h >>> 0).toString(36)}`;
+}
+
 function isHtmlFile(file: File): boolean {
   return /\.html?$/i.test(file.name) || file.type === "text/html";
 }
@@ -291,6 +318,13 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
   /** The last saved version, to tell whether the draft has unsaved edits. */
   const [savedDraft, setSavedDraft] = useState<Draft | null>(null);
   const [isShared, setIsShared] = useState(false);
+  /** The open tool's share state (present when the caller may share it). */
+  const [shareState, setShareState] = useState<ShareState | null>(null);
+  /** Speech and custom logging as they apply to the caller for the open saved tool. */
+  const [runtime, setRuntime] = useState<{ speech: boolean; customLogging: boolean }>({
+    speech: true,
+    customLogging: false,
+  });
   const [isLoadingTool, setIsLoadingTool] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -317,10 +351,30 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
 
   const isDirty = canEdit && !sameDraft(draft, savedDraft ?? EMPTY_DRAFT);
   const htmlBytes = useMemo(() => utf8ByteLength(draft.html), [draft.html]);
+  // The speech shim (window.ChatElSpeech) and the log shim (window.ChatElLog)
+  // go in after sanitizing and only for rendering; saved HTML is never modified.
   const previewDoc = useMemo(
-    () => injectFullscreenShim(sanitizeAiToolHtml(draft.html || null)),
+    () => injectLogShim(injectFullscreenShim(injectSpeechShim(sanitizeAiToolHtml(draft.html || null)))),
     [draft.html],
   );
+  /** Changes whenever the iframe gets a new document, so the speech bridge resets. */
+  const frameKey = useMemo(() => `${toolId ?? "draft"}:${hashString(previewDoc ?? "")}`, [toolId, previewDoc]);
+  const speechFrameMounted = !!previewDoc && (canAuthor || !!toolId) && !(canEdit && view === "code");
+  const speech = useSpeechBridge({
+    iframeRef,
+    appId: toolId,
+    subject,
+    locale,
+    frameKey,
+    enabled: speechFrameMounted,
+  });
+  useLogBridge({
+    iframeRef,
+    appId: toolId,
+    customLogging: !!toolId && runtime.customLogging,
+    frameKey,
+    enabled: speechFrameMounted,
+  });
 
   // ── The chatbot ──────────────────────────────────────────────────────────
   const { messages, setMessages, sendMessage, status, stop } = useChat({
@@ -425,6 +479,8 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
     setSavedDraft(null);
     setPerms(null);
     setIsShared(false);
+    setShareState(null);
+    setRuntime({ speech: true, customLogging: false });
     setIsLoadingTool(false);
     setNotice(null);
     setView("code");
@@ -449,6 +505,8 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
         setSavedDraft(draftOf(item));
         setPerms(item.permissions);
         setIsShared(item.sharedWithStudents);
+        setShareState(item.shareState ?? null);
+        setRuntime(item.runtime ?? { speech: true, customLogging: false });
         // A saved tool opens on its preview; the code is one click away.
         setView("preview");
         setIsFullscreen(false);
@@ -504,8 +562,11 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
       clearTool();
     }
     function onShared(event: Event) {
-      const detail = (event as CustomEvent<{ id?: string; sharedWithStudents?: boolean }>).detail;
-      if (detail?.id && detail.id === toolIdRef.current) setIsShared(!!detail.sharedWithStudents);
+      const detail = (event as CustomEvent<{ id?: string; sharedWithStudents?: boolean; shareState?: ShareState }>).detail;
+      if (detail?.id && detail.id === toolIdRef.current) {
+        setIsShared(!!detail.sharedWithStudents);
+        if (detail.shareState) setShareState(detail.shareState);
+      }
     }
     window.addEventListener("custom-tools:open", onOpen);
     window.addEventListener("custom-tools:new", onNew);
@@ -624,6 +685,8 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
       setSavedDraft(draftOf(body.item));
       setPerms(body.item.permissions);
       setIsShared(body.item.sharedWithStudents);
+      setShareState(body.item.shareState ?? null);
+      setRuntime(body.item.runtime ?? { speech: true, customLogging: false });
       window.dispatchEvent(new CustomEvent("custom-tools:saved"));
       refreshGroups();
     } catch {
@@ -816,6 +879,18 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
               <ChevronLeft className="size-4" />
               {common.subjects[subject]}
             </Link>
+            {user?.role === "teacher" && (
+              <Link
+                href="/teacher/apps"
+                onClick={(e) => {
+                  if (isDirty && !window.confirm(copy.unsavedConfirm)) e.preventDefault();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <LayoutGrid className="size-4" />
+                {copy.myApps}
+              </Link>
+            )}
           </div>
           {isMath && !chatVisible && (
             <Button
@@ -902,18 +977,34 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
                       <Button
                         type="button"
                         size="sm"
-                        variant={isShared ? "default" : "outline"}
+                        variant={shareState && shareState !== "private" ? "default" : "outline"}
                         onClick={() => setShareOpen(true)}
                         disabled={!toolId}
-                        title={!toolId ? copy.saveBeforeShare : isShared ? copy.sharedTitle : copy.shareTitle}
+                        title={
+                          !toolId
+                            ? copy.saveBeforeShare
+                            : shareState && shareState !== "private"
+                              ? copy.sharedTitle
+                              : copy.shareTitle
+                        }
                         className={
-                          isShared
+                          shareState === "active"
                             ? "rounded-[4px] bg-[#16a34a] text-white hover:bg-[#15803d]"
-                            : "rounded-[4px] border-[#d8d8d8] bg-white text-[#080808] hover:bg-[#f7f7f7]"
+                            : shareState === "paused" || shareState === "scheduled" || shareState === "expired"
+                              ? "rounded-[4px] bg-[#d97706] text-white hover:bg-[#b45309]"
+                              : "rounded-[4px] border-[#d8d8d8] bg-white text-[#080808] hover:bg-[#f7f7f7]"
                         }
                       >
                         <Share2 className="size-4" />
-                        {isShared ? copy.shared : copy.share}
+                        {shareState === "active"
+                          ? copy.shared
+                          : shareState === "paused"
+                            ? copy.sharePaused
+                            : shareState === "scheduled"
+                              ? copy.shareScheduled
+                              : shareState === "expired"
+                                ? copy.shareExpired
+                                : copy.share}
                       </Button>
                     </>
                   )}
@@ -1012,6 +1103,21 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
                     <Sparkles className="size-3.5 text-[#ea580c]" />
                     {copy.genLabel}
                   </span>
+                  {subject === "english" && (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isGenerating}
+                        onClick={() => setGenPrompt(SPEECH_STARTER_PROMPT_EN)}
+                        className="h-7 rounded-full border-[#d8d8d8] bg-white px-3 text-xs"
+                      >
+                        <Mic className="size-3.5" />
+                        {SPEECH_PANEL_COPY[locale].starterChip}
+                      </Button>
+                    </div>
+                  )}
                   <Textarea
                     value={genPrompt}
                     disabled={isGenerating}
@@ -1150,7 +1256,19 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
                     className="absolute inset-0 h-full w-full resize-none rounded-b-[8px] bg-[#0f172a] p-4 font-mono text-xs leading-relaxed text-[#e2e8f0] outline-none placeholder:text-[#64748b]"
                   />
                 ) : iframe ? (
-                  <div className="absolute inset-0">{iframe}</div>
+                  <>
+                    <div className="absolute inset-0">{iframe}</div>
+                    {/* After the iframe, so it paints above it in pseudo-fullscreen too. */}
+                    <RecordingPanel
+                      state={speech.panel}
+                      locale={locale}
+                      fullscreen={isFullscreen}
+                      onRecord={speech.onRecord}
+                      onStop={speech.onStop}
+                      onCancel={speech.onCancel}
+                      onPlay={speech.onPlay}
+                    />
+                  </>
                 ) : (
                   <p className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-[#5a5a5a]">
                     {isLoadingTool ? <Loader2 className="size-5 animate-spin" /> : copy.previewEmpty}
@@ -1386,18 +1504,26 @@ export function CustomToolsWorkspace({ subject }: { subject: SubjectValue }) {
       )}
 
       {shareOpen && toolId && (
-        <DiagramShareDialog
-          toolKey={toolId}
-          diagramTitle={draft.title}
-          description={copy.shareDescription}
-          colleagues={{ enabled: true }}
-          endpoints={{
-            load: `${basePath}/api/custom-tools/${encodeURIComponent(toolId)}/share`,
-            save: `${basePath}/api/custom-tools/${encodeURIComponent(toolId)}/share`,
-          }}
+        <AppShareControlDialog
+          appId={toolId}
+          appTitle={draft.title}
           onClose={() => setShareOpen(false)}
-          onChanged={(next) => {
-            setIsShared(next);
+          onSaved={(res) => {
+            setIsShared(res.sharedWithStudents);
+            setShareState(res.shareState);
+            // Only the owner or an admin can open this dialog: their own school
+            // policy is the owner's (or none), so the effective logging flag
+            // follows the saved switch and the owner's school policy. Speech
+            // always stays allowed for an editor.
+            setRuntime((prev) => ({
+              speech: prev.speech,
+              customLogging: res.customLoggingEnabled && res.sharePolicy.allowCustomLogging,
+            }));
+            window.dispatchEvent(
+              new CustomEvent("custom-tools:shared", {
+                detail: { id: res.id, sharedWithStudents: res.sharedWithStudents, shareState: res.shareState },
+              }),
+            );
             window.dispatchEvent(new CustomEvent("custom-tools:saved"));
           }}
         />

@@ -135,8 +135,8 @@ tools the server still checks every call ("Who can use it").
 | `generate_html_app` | admin, teacher | Same as `create_html_app` | Generates an app with AI from a `prompt`; `save: true` stores it as a new app, or replaces the HTML of `toolId` |
 | `update_html_app` | admin, teacher | Admins and the app's creator | Changes title, `sub`, `group`, `icon`, `iconBg` or the HTML |
 | `delete_html_app` | admin, teacher | Admins and the app's creator | Deletes an app |
-| `get_html_app_sharing` | admin, teacher | Admins and the app's creator | Shows the creator's classes and whether pupils and colleagues can see the app |
-| `share_html_app` | admin, teacher | Admins and the app's creator | Shares with pupils in chosen classes (`sharedWithStudents`, `classIds`) and/or colleagues (`sharedWithColleagues`) at the creator's school |
+| `get_html_app_sharing` | admin, teacher | Admins and the app's creator | Shows the creator's classes, whether pupils and colleagues can see the app, `sharePaused`, `shareStartsAt`, `shareEndsAt`, `speechEnabled`, `customLoggingEnabled`, `shareState`, `policyRestricted` and the school's `sharePolicy` |
+| `share_html_app` | admin, teacher | Admins and the app's creator | Shares with pupils in chosen classes (`sharedWithStudents`, `classIds`) and/or colleagues (`sharedWithColleagues`) at the creator's school; also `paused`, `startsAt` / `endsAt` (ISO 8601 with `Z` or an offset, `null` clears) and `speechEnabled` / `customLoggingEnabled`. Only the fields given change; give at least one |
 | `get_html_app_assignments` | admin | Admins | Shows the users, classes and schools the app is assigned to, with warnings |
 | `assign_html_app` | admin | Admins | Replaces the assignment list (`[{ kind: user\|class\|school, id, roles? }]`; an empty list removes all) |
 
@@ -156,7 +156,68 @@ Typical flow:
 1. `list_html_app_subjects` to see where you can create apps.
 2. `create_html_app` with your HTML, or `generate_html_app` with `save: true`.
 3. `share_html_app` (teachers: your classes and colleagues) or `assign_html_app`
-   (admins: any user, class or school).
+   (admins: any user, class or school). Sharing is how an app is deployed to
+   pupils: they open it under 老師自訂工具 in that subject.
+
+**Share states.** `get_html_app_sharing` and `share_html_app` return `shareState`,
+one of `private` (no effective audience: no classes and no colleagues after the
+school policy), `paused` (`paused: true`; the classes are kept), `scheduled`
+(`startsAt` is in the future), `expired` (`endsAt` has passed) and `active`, in
+that order of precedence. The start time is inclusive and the end time
+exclusive. Pause and the window affect only the creator's sharing; admin
+assignments are never paused. The creator's school can limit sharing
+(`sharePolicy`: `studentShareScope` `school_classes` / `own_classes` /
+`disabled`, `allowColleagueShare`, `allowCustomLogging`); turning on an option
+the school does not allow fails with `(HTTP 403, policy_restricted)`, and
+`policyRestricted: true` means part of the stored sharing is not in effect.
+`speechEnabled: false` turns speech off for pupils and colleagues; the creator
+and admins can still test it.
+
+### Speech in apps
+
+Apps created with `create_html_app` or generated with `generate_html_app` can use
+`window.ChatElSpeech` when they run in the chat-el workspace. The workspace injects
+it; do not add a script tag for it.
+
+| Method | What it does |
+| --- | --- |
+| `isAvailable()` | Resolves `true` when speech is configured on the server. Call it first and hide speech buttons when it is `false`. |
+| `speak({ text, locale, voice?, rate? })` | Reads text aloud (max 1,000 characters). `rate` is `slow`, `normal` or `fast`. |
+| `stop()` | Stops the current read-aloud. |
+| `recognize({ locale, maxSeconds? })` | Shows a recording panel; resolves `{ text, durationSeconds, noMatch? }`. |
+| `assess({ referenceText, locale: "en-US", maxSeconds? })` | English pronunciation scores: accuracy, fluency, completeness, overall, and per-word results. |
+
+Locales are `en-US`, `zh-HK` and `zh-CN`; `assess` supports `en-US` only.
+Recordings are 1 to 30 seconds (default 15). Errors reject with `{ code, message }`.
+The pupil presses Record in the workspace's own panel, so an app cannot record
+silently. The Azure Speech key stays on the server, and MCP tokens cannot call the
+speech routes: speech runs only inside the signed-in workspace. Recording needs
+HTTPS. Example `generate_html_app` prompt (subject `english`): "An English
+read-aloud app with 5 sentences that plays each one and scores my pronunciation."
+
+### Logging in apps
+
+Apps can also use `window.ChatElLog` in the chat-el workspace to record events
+for their teacher, such as scores or completed steps. The workspace injects it;
+do not add a script tag for it.
+
+| Method | What it does |
+| --- | --- |
+| `isAvailable()` | Resolves `true` only for a saved app with custom logging on (and allowed by the school). |
+| `log(event, data?, level?)` | Records one event; `level` is `info` (default), `warn` or `error`. |
+| `info(event, data?)`, `warn(event, data?)`, `error(event, data?)` | Shorthands for `log` with that level. |
+
+Every call returns a Promise that resolves `{ ok: true }` or `{ ok: false, code }`
+and never rejects, so logging cannot break an app. `code` is one of
+`logging_unavailable`, `draft`, `validation`, `too_large`, `rate_limited`,
+`failed` or `timeout`. `event` uses letters, digits and `_ . : -` (start with a
+letter or digit, at most 64 characters). `data` must be plain JSON, at most 4 KB
+and 5 levels deep. Drafts (unsaved apps) only print to the browser console.
+Each account can write 60 events a minute. The creator and admins read the log
+on `/teacher/apps/<id>/logs` or `/admin/custom-tools/<id>/logs`, next to the API
+log of the app's speech calls and sharing changes; records expire after 90 days.
+Log only what the teacher needs, never passwords, personal details or transcripts.
+MCP tokens cannot read or write app logs.
 
 The remote tools take the page content in the `html` argument. They do not accept
 `filePath` (`upload_html_*`, `create_html_app`, `update_html_app`), because the
