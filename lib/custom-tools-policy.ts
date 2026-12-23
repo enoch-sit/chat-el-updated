@@ -8,10 +8,23 @@
 //
 // No "server-only" import on purpose: the check script loads this file with
 // tsx. Nothing here touches the database; callers resolve the inputs.
+//
+// Creator share (pupils in classes, colleagues) also depends on the app's
+// share controls (pause, start and end time) and the owner's school share
+// policy, all from lib/share-control.ts. Every function takes `now`, so one
+// response uses one time. Owners, admins and admin assignments are never
+// affected by those controls.
 
 import mongoose from "mongoose";
 import { SUBJECTS, type SubjectValue } from "@/lib/subjects";
 import { topicKey } from "@/lib/topics";
+import {
+  creatorShareLive,
+  effectiveAudience,
+  resolveShareControls,
+  resolveSharePolicy,
+  type SchoolSharePolicy,
+} from "@/lib/share-control";
 import {
   CUSTOM_TOOLS_TOPIC,
   type AppAudienceRole,
@@ -56,6 +69,14 @@ export interface AppRecord {
   sharedClassIds?: string[];
   sharedWithColleagues?: boolean;
   assignments?: AppAssignmentRecord[];
+  /** Share controls; missing = defaults (not paused, no window). */
+  sharePaused?: boolean;
+  shareStartsAt?: Date | null;
+  shareEndsAt?: Date | null;
+  /** The owner's school share policy, resolved by the caller. Missing = defaults. */
+  authorSharePolicy?: Partial<SchoolSharePolicy> | null;
+  /** The owner's User.classes; used only under own_classes. Missing = []. */
+  authorClassIds?: string[];
 }
 
 const NONE: AppPermissions = {
@@ -100,16 +121,29 @@ function isCreator(viewer: AppViewer, app: AppRecord): boolean {
   return viewer.role === "teacher" && app.userId === viewer.userId;
 }
 
-/** Creator share, limited to the creator's current school. */
-function sharedWith(viewer: AppViewer, app: AppRecord): boolean {
+/**
+ * Creator share, limited to the creator's current school, while sharing is
+ * not paused and `now` is inside the share window, and only for the audience
+ * the owner's school policy leaves.
+ */
+function sharedWith(viewer: AppViewer, app: AppRecord, now: Date): boolean {
   if (app.authorSchoolId === null || app.authorSchoolId !== viewer.schoolId) return false;
+  if (viewer.role !== "student" && viewer.role !== "teacher") return false;
+  if (!creatorShareLive(resolveShareControls(app), now)) return false;
+  const audience = effectiveAudience(
+    {
+      sharedWithStudents: !!app.sharedWithStudents,
+      sharedClassIds: app.sharedClassIds ?? [],
+      sharedWithColleagues: !!app.sharedWithColleagues,
+    },
+    resolveSharePolicy(app.authorSharePolicy),
+    app.authorClassIds ?? [],
+  );
   if (viewer.role === "student") {
-    if (!app.sharedWithStudents) return false;
     const classes = new Set(viewer.classIds);
-    return (app.sharedClassIds ?? []).some((id) => classes.has(id));
+    return audience.classIds.some((id) => classes.has(id));
   }
-  if (viewer.role === "teacher") return !!app.sharedWithColleagues;
-  return false;
+  return audience.colleagues;
 }
 
 function assignedTo(viewer: AppViewer, app: AppRecord): boolean {
@@ -125,19 +159,19 @@ function assignedTo(viewer: AppViewer, app: AppRecord): boolean {
 }
 
 /** The single source of truth for what the caller may do with one app. */
-export function permissionsFor(viewer: AppViewer, app: AppRecord): AppPermissions {
+export function permissionsFor(viewer: AppViewer, app: AppRecord, now: Date = new Date()): AppPermissions {
   if (viewer.role === "admin") return { ...ALL };
   if (!subjectGateOpen(viewer, appSubject(app))) return { ...NONE };
   if (isCreator(viewer, app)) {
     return { canRead: true, canEdit: true, canDelete: true, canShare: true, canAssign: false };
   }
-  if (sharedWith(viewer, app) || assignedTo(viewer, app)) return { ...NONE, canRead: true };
+  if (sharedWith(viewer, app, now) || assignedTo(viewer, app)) return { ...NONE, canRead: true };
   return { ...NONE };
 }
 
 /** Why the caller can read the app (`own` > `admin` > `assigned` > `shared`), or null. */
-export function accessSource(viewer: AppViewer, app: AppRecord): AppSource | null {
-  if (!permissionsFor(viewer, app).canRead) return null;
+export function accessSource(viewer: AppViewer, app: AppRecord, now: Date = new Date()): AppSource | null {
+  if (!permissionsFor(viewer, app, now).canRead) return null;
   if (app.userId === viewer.userId) return "own";
   if (viewer.role === "admin") return "admin";
   if (assignedTo(viewer, app)) return "assigned";
@@ -156,18 +190,42 @@ function subjectClause(subjects: SubjectValue[]): Filter {
 const oid = (id: string) => new mongoose.Types.ObjectId(id);
 
 /**
+ * The filter form of `creatorShareLive`: not paused (missing = false), start
+ * at or before `now` (inclusive), end after `now` (exclusive); missing or null
+ * bounds are open.
+ */
+function live(now: Date): Filter {
+  return {
+    sharePaused: { $ne: true },
+    $and: [
+      { $or: [{ shareStartsAt: { $exists: false } }, { shareStartsAt: null }, { shareStartsAt: { $lte: now } }] },
+      { $or: [{ shareEndsAt: { $exists: false } }, { shareEndsAt: null }, { shareEndsAt: { $gt: now } }] },
+    ],
+  };
+}
+
+/**
  * The MongoDB filter for "apps this caller may read" in one subject or in
  * `"all"` of them. Null means nothing is readable (the gate is closed), so
  * the caller can skip the query.
  *
  * `colleagueTeacherIds` = ids of the users whose role is teacher at
  * `viewer.schoolId` (empty when it is null). Matching a creator against that
- * list is the filter form of `authorSchoolId === viewer.schoolId`.
+ * list is the filter form of `authorSchoolId === viewer.schoolId`. Because
+ * creator share only reaches the owner's own school, the viewer's school
+ * policy (`sharePolicy`) is the owner's school policy wherever it matters,
+ * and `colleagueTeacherClassIds[t]` (classes each colleague teaches, needed
+ * only under own_classes) is the owner's `authorClassIds`.
  */
 export function readFilter(
   viewer: AppViewer,
   subject: SubjectValue | "all",
-  ctx: { colleagueTeacherIds: string[] },
+  ctx: {
+    colleagueTeacherIds: string[];
+    colleagueTeacherClassIds?: Record<string, string[]>;
+    sharePolicy?: Partial<SchoolSharePolicy> | null;
+  },
+  now: Date = new Date(),
 ): Filter | null {
   const open =
     subject === "all"
@@ -184,17 +242,37 @@ export function readFilter(
       : subjectClause(open);
   if (viewer.role === "admin") return subject === "all" ? {} : subjectPart;
 
+  const policy = resolveSharePolicy(ctx.sharePolicy);
+  const liveNow = live(now);
   const audience: Filter[] = [];
   if (viewer.role === "teacher") {
     audience.push({ userId: viewer.userId });
-    audience.push({ userId: { $in: ctx.colleagueTeacherIds }, sharedWithColleagues: true });
+    if (policy.allowColleagueShare) {
+      audience.push({ userId: { $in: ctx.colleagueTeacherIds }, sharedWithColleagues: true, ...liveNow });
+    }
   }
-  if (viewer.role === "student") {
-    audience.push({
-      userId: { $in: ctx.colleagueTeacherIds },
-      sharedWithStudents: true,
-      sharedClassIds: { $in: viewer.classIds.map(oid) },
-    });
+  if (viewer.role === "student" && viewer.classIds.length > 0) {
+    if (policy.studentShareScope === "school_classes") {
+      audience.push({
+        userId: { $in: ctx.colleagueTeacherIds },
+        sharedWithStudents: true,
+        sharedClassIds: { $in: viewer.classIds.map(oid) },
+        ...liveNow,
+      });
+    } else if (policy.studentShareScope === "own_classes") {
+      // One clause per colleague who teaches at least one of the pupil's
+      // classes: only those classes can be in that owner's audience.
+      const mine = new Set(viewer.classIds);
+      const perOwner: Filter[] = [];
+      for (const t of ctx.colleagueTeacherIds) {
+        const both = [...new Set(ctx.colleagueTeacherClassIds?.[t] ?? [])].filter((c) => mine.has(c));
+        if (both.length > 0) {
+          perOwner.push({ userId: t, sharedWithStudents: true, sharedClassIds: { $in: both.map(oid) } });
+        }
+      }
+      if (perOwner.length > 0) audience.push({ $or: perOwner, ...liveNow });
+    }
+    // disabled: no creator-share clause for pupils.
   }
   const targets: Filter[] = [{ kind: "user", id: oid(viewer.userId) }];
   if (viewer.classIds.length > 0) {

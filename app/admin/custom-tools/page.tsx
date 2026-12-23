@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Search, Trash2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { Loader2, ScrollText, Search, Trash2 } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -25,6 +26,11 @@ import { AppAssignmentDialog } from "@/components/admin/AppAssignmentDialog";
 import { customToolsSessionKey, type CustomToolSummary } from "@/lib/custom-tools";
 import { SUBJECTS, SUBJECT_LABELS, subjectAccent } from "@/lib/subjects";
 import { basePath } from "@/lib/utils";
+import { useCopy } from "@/components/LocaleProvider";
+import { defineCopy } from "@/lib/i18n/config";
+
+/** The one new action on this page; its other strings are fixed Chinese. */
+const LOGS_COPY = defineCopy({ "zh-Hant": { logs: "記錄" }, en: { logs: "Logs" } });
 
 const ALL = "all";
 
@@ -40,6 +46,7 @@ function formatDate(iso: string): string {
  */
 export default function AdminCustomToolsPage() {
   const router = useRouter();
+  const logsCopy = useCopy(LOGS_COPY);
   const [subject, setSubject] = useState<string>(ALL);
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<CustomToolSummary[]>([]);
@@ -186,6 +193,12 @@ export default function AdminCustomToolsPage() {
                         <Button variant="outline" size="sm" onClick={() => setAssignTool(tool)}>
                           指派
                         </Button>
+                        <Link
+                          href={`/admin/custom-tools/${encodeURIComponent(tool.id)}/logs`}
+                          className={buttonVariants({ variant: "outline", size: "sm" })}
+                        >
+                          <ScrollText className="size-4" /> {logsCopy.logs}
+                        </Link>
                         <Button
                           variant="ghost"
                           size="sm"

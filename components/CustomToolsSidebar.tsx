@@ -21,7 +21,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { DiagramShareDialog } from "@/components/DiagramShareDialog";
+import { AppShareControlDialog } from "@/components/custom-tools/AppShareControlDialog";
 import { toolIconMap } from "@/contexts/ToolboxContext";
 import type { CustomToolSummary } from "@/lib/custom-tools";
 import type { SubjectValue } from "@/lib/subjects";
@@ -83,7 +83,7 @@ const COPY = defineCopy({
  * events, the same way 圖解生成記錄 does:
  *   - "custom-tools:open"   { id }  → the workspace loads that tool
  *   - "custom-tools:new"            → the workspace clears (after a delete)
- *   - "custom-tools:shared" { id, sharedWithStudents } → keep its button in step
+ *   - "custom-tools:shared" { id, sharedWithStudents, shareState? } → keep its button in step
  *   - "custom-tools:saved"          ← refetch the list
  *   - "custom-tools:active" { id }  ← highlight the open tool
  */
@@ -308,20 +308,14 @@ export function CustomToolsSidebar({
       </Dialog>
 
       {shareTool && (
-        <DiagramShareDialog
-          toolKey={shareTool.id}
-          diagramTitle={shareTool.title}
-          description={copy.shareDescription}
-          colleagues={{ enabled: true }}
-          endpoints={{
-            load: `${basePath}/api/custom-tools/${encodeURIComponent(shareTool.id)}/share`,
-            save: `${basePath}/api/custom-tools/${encodeURIComponent(shareTool.id)}/share`,
-          }}
+        <AppShareControlDialog
+          appId={shareTool.id}
+          appTitle={shareTool.title}
           onClose={() => setShareTool(null)}
-          onChanged={(sharedWithStudents) => {
+          onSaved={(res) => {
             window.dispatchEvent(
               new CustomEvent("custom-tools:shared", {
-                detail: { id: shareTool.id, sharedWithStudents },
+                detail: { id: shareTool.id, sharedWithStudents: res.sharedWithStudents, shareState: res.shareState },
               }),
             );
             refresh();

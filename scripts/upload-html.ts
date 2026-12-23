@@ -25,6 +25,8 @@
  *   npm run upload:html -- subjects
  *   npm run upload:html -- create --subject science --title "Circuits" --file ./circuits.html
  *   npm run upload:html -- generate --subject english --prompt "A vocabulary quiz" --save --json
+  npm run upload:html -- generate --subject english --save --json \\
+    --prompt "An English read-aloud app with 5 sentences that plays each one and scores my pronunciation"
  *
  * The `upload` subcommand is the default, so the older form without it
  * (`npm run upload:html -- --target diagram --file ...`) still works.
@@ -34,6 +36,8 @@ import { ToolError } from "../lib/mcp/protocol";
 import { htmlAppsTools, appsBackend } from "../lib/mcp/tools/html-apps";
 import { SUBJECTS } from "../lib/subjects";
 import { dryRunApiCaller, fetchApiCaller } from "./lib/html-apps";
+import { buildShareCliArgs, ShareArgsError } from "./lib/share-args";
+import { LOG_CLI_NOTE } from "../lib/app-logs/prompt";
 import { loadEnv } from "./lib/load-env";
 import { dryRunToolCall, mcpEndpoint, remoteMcpClient, tokenAuthSummary } from "./lib/mcp-remote";
 import {
@@ -80,6 +84,23 @@ Commands by role (the account's role decides which tools the server offers):
 A command your role cannot use fails with "Tool not available for your
 account" (token mode) or HTTP 403 (cookie mode).
 
+Speech in apps:
+  Apps made with create or generate can call window.ChatElSpeech when they run
+  in the chat-el workspace: isAvailable(), speak(), stop(), recognize() and
+  assess(). That gives text-to-speech and speech recognition in en-US, zh-HK
+  and zh-CN, and English (en-US) pronunciation scores. Do not add a script tag
+  for it; the workspace injects it, and the Azure key stays on the server.
+  Call isAvailable() first and hide speech buttons when it returns false.
+
+Logging in apps:
+${LOG_CLI_NOTE}
+
+Deploying an app to pupils:
+  share is how an app is deployed to pupils. Save the app (create, or
+  generate --save), run share --id <id> to see your classes, then
+  share --id <id> --students on --classes <classId>. Pupils in those classes
+  open it under 老師自訂工具, and its speech features work for them too.
+
 upload options:
   --target <diagram|material>  (required) where to save the page
                                diagram  : a 圖解 via /api/html-content (teacher;
@@ -111,6 +132,13 @@ share:      --id <id>                        show the current sharing
             --id <id> --students <on|off> [--classes <id,id>]
                       [--colleagues <on|off>]  change it (--classes is
                                                required with --students on)
+            --id <id> [--paused <on|off>] [--starts <iso|none>]
+                      [--ends <iso|none>] [--speech <on|off>]
+                      [--logging <on|off>]     pause, time window (ISO 8601
+                                               with Z or an offset; none
+                                               clears), speech and logging
+                                               for pupils and colleagues;
+                                               these work without --students
 assign:     --id <id>                        show the assignments
             --id <id> --targets <list>       replace them; <list> is none, or
                                              comma-separated kind:id[:roles]
@@ -140,6 +168,8 @@ Examples:
   npm run upload:html -- list --subject science
   npm run upload:html -- create --subject science --title "Circuits" --file ./circuits.html
   npm run upload:html -- generate --subject english --prompt "A vocabulary quiz" --save --json
+  npm run upload:html -- generate --subject english --save --json \\
+    --prompt "An English read-aloud app with 5 sentences that plays each one and scores my pronunciation"
   npm run upload:html -- share --id <id> --students on --classes <classId> --colleagues on
   npm run upload:html -- assign --id <id> --targets school:<schoolId>:teacher+student
   npm run upload:html -- delete --id <id> --yes
@@ -164,6 +194,11 @@ const VALUE_FLAGS = [
   "students",
   "classes",
   "colleagues",
+  "paused",
+  "starts",
+  "ends",
+  "speech",
+  "logging",
   "targets",
 ];
 const BOOLEAN_FLAGS = ["dry-run", "json", "help", "save", "yes"];
@@ -364,14 +399,6 @@ function pick(values: Values, keys: readonly string[]): Record<string, string> {
   return out;
 }
 
-function onOff(values: Values, key: string): boolean | undefined {
-  const raw = values[key];
-  if (raw === undefined) return undefined;
-  const value = raw.trim().toLowerCase();
-  if (value === "on" || value === "true") return true;
-  if (value === "off" || value === "false") return false;
-  throw new UsageError(`--${key} must be on or off.`);
-}
 
 function splitList(raw: string): string[] {
   return raw
@@ -458,18 +485,12 @@ async function appToolCall(
     }
     case "share": {
       const id = needValue(values, "id", command);
-      const students = onOff(values, "students");
-      const colleagues = onOff(values, "colleagues");
-      if (students === undefined) {
-        if (values.classes !== undefined || colleagues !== undefined) {
-          throw new UsageError("share needs --students on or off when --classes or --colleagues is given.");
-        }
-        return { tool: "get_html_app_sharing", args: { id } };
+      try {
+        return buildShareCliArgs(id, values);
+      } catch (error) {
+        if (error instanceof ShareArgsError) throw new UsageError(error.message);
+        throw error;
       }
-      const args: Record<string, unknown> = { id, sharedWithStudents: students };
-      if (values.classes !== undefined) args.classIds = splitList(values.classes);
-      if (colleagues !== undefined) args.sharedWithColleagues = colleagues;
-      return { tool: "share_html_app", args };
     }
     case "assign": {
       const id = needValue(values, "id", command);
@@ -555,7 +576,12 @@ function logResult(command: string, tool: string, result: Obj, log: (line: strin
           log(`  classes     :`);
           for (const c of asList(value)) log(`    ${String(c.id)}  ${String(c.name ?? "")}`);
         } else {
-          log(`  ${key.padEnd(20)}: ${Array.isArray(value) ? value.join(", ") || "(none)" : String(value)}`);
+          const text = Array.isArray(value)
+            ? value.join(", ") || "(none)"
+            : value && typeof value === "object"
+              ? JSON.stringify(value)
+              : String(value);
+          log(`  ${key.padEnd(20)}: ${text}`);
         }
       }
       return;

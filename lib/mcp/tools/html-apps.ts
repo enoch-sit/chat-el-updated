@@ -19,6 +19,9 @@
 
 import { CUSTOM_TOOL_COLORS, CUSTOM_TOOL_ICONS } from "../../custom-tools";
 import { SUBJECTS } from "../../subjects";
+import { SPEECH_MCP_CREATE_NOTE, SPEECH_MCP_GENERATE_NOTE, SPEECH_SHARE_NOTE } from "../../speech/prompt";
+import { LOG_MCP_NOTE } from "../../app-logs/prompt";
+import { buildShareHtmlAppBody } from "../share-html-app-body";
 import { ToolError, isObject, type ToolDefinition } from "../protocol";
 import type { ToolHandler } from "../server";
 import { REMOTE_FILE_PATH_ERROR, normalizeHtml, type HtmlUploadToolOptions } from "./html-upload";
@@ -192,6 +195,19 @@ const itemSchema = {
 
 const itemOutput = { type: "object", properties: { item: itemSchema }, required: ["item"] };
 
+/** The share-control fields both share tools return (all optional in the schema). */
+const SHARE_CONTROL_OUTPUT = {
+  sharePaused: { type: "boolean" },
+  shareStartsAt: { type: ["string", "null"] },
+  shareEndsAt: { type: ["string", "null"] },
+  speechEnabled: { type: "boolean" },
+  customLoggingEnabled: { type: "boolean" },
+  shareState: { type: "string", enum: ["private", "paused", "scheduled", "expired", "active"] },
+  policyRestricted: { type: "boolean" },
+  sharePolicy: { type: "object" },
+  effectiveAudience: { type: "object" },
+};
+
 const assignmentsOutput = {
   type: "object",
   properties: {
@@ -337,7 +353,8 @@ export function htmlAppsTools(options: HtmlUploadToolOptions): ToolHandler<AppsC
         "Create an HTML app",
         "Create an HTML app in a subject from your own HTML. Admins and teachers; a teacher needs the subject's " +
           "老師自訂工具 topic open. Saved private to you; share it with share_html_app." +
-          (local ? " Pass filePath for a local file or html for the page itself." : " Pass the page in html."),
+          (local ? " Pass filePath for a local file or html for the page itself." : " Pass the page in html.") +
+          ` ${SPEECH_MCP_CREATE_NOTE} ${LOG_MCP_NOTE}`,
         {
           type: "object",
           properties: {
@@ -367,7 +384,7 @@ export function htmlAppsTools(options: HtmlUploadToolOptions): ToolHandler<AppsC
         "Generate an HTML app with AI",
         "Generate an HTML app from a prompt with AI, in a subject (default math). With save true the result is " +
           "stored as a new app, or replaces the HTML of toolId (an app you may edit). Without save only the HTML is " +
-          `returned. ${ACCESS_NOTE}`,
+          `returned. ${SPEECH_MCP_GENERATE_NOTE} ${LOG_MCP_NOTE} To deploy the app to pupils, save it and call share_html_app. ${ACCESS_NOTE}`,
         {
           type: "object",
           properties: {
@@ -447,8 +464,10 @@ export function htmlAppsTools(options: HtmlUploadToolOptions): ToolHandler<AppsC
       definition: tool(
         "get_html_app_sharing",
         "Get an HTML app's sharing",
-        "Show who an app is shared with: the creator's classes, the selected classes, and whether pupils and " +
-          `colleagues can see it. Needs share permission (admins, or the creator). ${ACCESS_NOTE}`,
+        "Show who an app is shared with: the creator's classes, the selected classes, whether pupils and " +
+          "colleagues can see it, the pause / time window / speech / logging controls, the share state " +
+          "(private, paused, scheduled, expired, active) and the creator's school share policy. Needs share " +
+          `permission (admins, or the creator). ${ACCESS_NOTE}`,
         idInput,
         {
           type: "object",
@@ -457,6 +476,7 @@ export function htmlAppsTools(options: HtmlUploadToolOptions): ToolHandler<AppsC
             selectedClassIds: { type: "array", items: { type: "string" } },
             sharedWithStudents: { type: "boolean" },
             sharedWithColleagues: { type: "boolean" },
+            ...SHARE_CONTROL_OUTPUT,
           },
           required: ["classes", "selectedClassIds", "sharedWithStudents", "sharedWithColleagues"],
         },
@@ -469,8 +489,11 @@ export function htmlAppsTools(options: HtmlUploadToolOptions): ToolHandler<AppsC
         "share_html_app",
         "Share an HTML app",
         "Share an app with pupils in some of the creator's classes and/or with colleagues at the creator's " +
-          "school, or stop sharing. classIds is required when sharedWithStudents is true. Needs share permission " +
-          `(admins, or the creator). ${ACCESS_NOTE}`,
+          "school, or stop sharing; pause sharing (keeps the classes), limit it to a time window (startsAt " +
+          "inclusive, endsAt exclusive, ISO 8601 with Z or an offset, null clears), and switch speech or custom " +
+          "logging for pupils and colleagues. Only the fields you give change; give at least one. classIds is " +
+          "required when sharedWithStudents is true. The school's share policy may refuse turning an option on " +
+          `(policy_restricted). Needs share permission (admins, or the creator). ${SPEECH_SHARE_NOTE} ${ACCESS_NOTE}`,
         {
           type: "object",
           properties: {
@@ -478,8 +501,13 @@ export function htmlAppsTools(options: HtmlUploadToolOptions): ToolHandler<AppsC
             sharedWithStudents: { type: "boolean" },
             classIds: { type: "array", items: { type: "string" }, description: "Class ids from get_html_app_sharing." },
             sharedWithColleagues: { type: "boolean" },
+            paused: { type: "boolean", description: "Pause sharing without losing the chosen classes." },
+            startsAt: { type: ["string", "null"], description: "ISO 8601 with Z or an offset; null clears." },
+            endsAt: { type: ["string", "null"], description: "ISO 8601 with Z or an offset, in the future; null clears." },
+            speechEnabled: { type: "boolean", description: "False turns speech off for pupils and colleagues." },
+            customLoggingEnabled: { type: "boolean", description: "False stops storing window.ChatElLog events." },
           },
-          required: ["id", "sharedWithStudents"],
+          required: ["id"],
         },
         {
           type: "object",
@@ -488,6 +516,7 @@ export function htmlAppsTools(options: HtmlUploadToolOptions): ToolHandler<AppsC
             sharedWithStudents: { type: "boolean" },
             sharedClassIds: { type: "array", items: { type: "string" } },
             sharedWithColleagues: { type: "boolean" },
+            ...SHARE_CONTROL_OUTPUT,
           },
           required: ["id", "sharedWithStudents", "sharedClassIds", "sharedWithColleagues"],
         },
@@ -495,19 +524,7 @@ export function htmlAppsTools(options: HtmlUploadToolOptions): ToolHandler<AppsC
       ),
       async call(args, ctx) {
         const id = requiredString(args, "id");
-        const sharedWithStudents = optionalBoolean(args, "sharedWithStudents");
-        if (sharedWithStudents === undefined) throw new ToolError("sharedWithStudents is required.");
-        const input: Record<string, unknown> = { sharedWithStudents };
-        const classIds = args.classIds;
-        if (classIds !== undefined && classIds !== null) {
-          if (!Array.isArray(classIds) || !classIds.every((c) => typeof c === "string")) {
-            throw new ToolError("classIds must be a list of strings.");
-          }
-          input.classIds = classIds;
-        }
-        const colleagues = optionalBoolean(args, "sharedWithColleagues");
-        if (colleagues !== undefined) input.sharedWithColleagues = colleagues;
-        return ctx.htmlApps.share(id, input);
+        return ctx.htmlApps.share(id, buildShareHtmlAppBody(args));
       },
     },
     {

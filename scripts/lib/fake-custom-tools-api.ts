@@ -33,6 +33,7 @@ import {
   type AppViewer,
 } from "@/lib/custom-tools-policy";
 import { SUBJECTS, type SubjectValue } from "@/lib/subjects";
+import { DEFAULT_SHARE_POLICY, parseSharePatch, resolveShareControls, type StoredShare } from "@/lib/share-control";
 import type { McpHttpHandler } from "../../lib/mcp/http";
 import { appsBackend, unwrapApiResponse, type ApiCall, type HtmlAppsBackend } from "../../lib/mcp/tools/html-apps";
 
@@ -103,6 +104,12 @@ interface FakeApp {
   sharedClassIds: string[];
   sharedWithColleagues: boolean;
   assignments: AppAssignmentRecord[];
+  /** Share controls; missing reads as the defaults. */
+  sharePaused?: boolean;
+  shareStartsAt?: string | null;
+  shareEndsAt?: string | null;
+  speechEnabled?: boolean;
+  customLoggingEnabled?: boolean;
   updatedAt: string;
 }
 
@@ -189,12 +196,26 @@ export function createFakeCustomToolsApi(): FakeCustomToolsApi {
       sharedClassIds: app.sharedClassIds,
       sharedWithColleagues: app.sharedWithColleagues,
       assignments: app.assignments,
+      sharePaused: app.sharePaused,
+      shareStartsAt: app.shareStartsAt ? new Date(app.shareStartsAt) : null,
+      shareEndsAt: app.shareEndsAt ? new Date(app.shareEndsAt) : null,
     };
   }
 
   function summary(viewer: AppViewer, app: FakeApp) {
     const perms = permissionsFor(viewer, record(app));
-    const { html: _html, sharedClassIds: _classes, assignments, userId, ...rest } = app;
+    const {
+      html: _html,
+      sharedClassIds: _classes,
+      assignments,
+      userId,
+      sharePaused: _p,
+      shareStartsAt: _s,
+      shareEndsAt: _e,
+      speechEnabled: _sp,
+      customLoggingEnabled: _cl,
+      ...rest
+    } = app;
     return {
       ...rest,
       ownerId: userId,
@@ -331,26 +352,43 @@ export function createFakeCustomToolsApi(): FakeCustomToolsApi {
         sharedWithColleagues: app.sharedWithColleagues,
       });
     }
-    const input = isObj(body) ? body : {};
-    if (typeof input.sharedWithStudents !== "boolean") return err(400, "sharedWithStudents is required", "validation");
-    if (input.sharedWithColleagues !== undefined && typeof input.sharedWithColleagues !== "boolean") {
-      return err(400, "sharedWithColleagues must be a boolean", "validation");
-    }
     if (school === null) return err(400, "管理員建立的應用請使用指派", "validation");
-    if (input.sharedWithStudents) {
-      if (!Array.isArray(input.classIds)) return err(400, "請選擇要分享的班別", "validation");
-      const chosen = classes.map((c) => c.id).filter((id) => (input.classIds as unknown[]).includes(id));
-      if (chosen.length === 0) return err(400, "請選擇最少一個本校班別", "validation");
-      app.sharedClassIds = chosen;
-    }
-    app.sharedWithStudents = input.sharedWithStudents;
-    if (input.sharedWithColleagues !== undefined) app.sharedWithColleagues = input.sharedWithColleagues;
+    // The real PATCH rules (lib/share-control.ts) with the default school
+    // policy: any of the share fields, only supplied fields change.
+    const stored: StoredShare = {
+      sharedWithStudents: app.sharedWithStudents,
+      sharedClassIds: app.sharedClassIds,
+      sharedWithColleagues: app.sharedWithColleagues,
+      ...resolveShareControls(app),
+    };
+    const parsed = parseSharePatch({
+      body: isObj(body) ? body : {},
+      stored,
+      policy: { ...DEFAULT_SHARE_POLICY },
+      shareableClassIds: classes.map((c) => c.id),
+      now: new Date(),
+    });
+    if (!parsed.ok) return err(parsed.status, parsed.message, parsed.code);
+    const next = parsed.next;
+    app.sharedWithStudents = next.sharedWithStudents;
+    app.sharedClassIds = [...next.sharedClassIds];
+    app.sharedWithColleagues = next.sharedWithColleagues;
+    app.sharePaused = next.sharePaused;
+    app.shareStartsAt = next.shareStartsAt ? next.shareStartsAt.toISOString() : null;
+    app.shareEndsAt = next.shareEndsAt ? next.shareEndsAt.toISOString() : null;
+    app.speechEnabled = next.speechEnabled;
+    app.customLoggingEnabled = next.customLoggingEnabled;
     app.updatedAt = now();
     return ok({
       id: app.id,
       sharedWithStudents: app.sharedWithStudents,
       sharedClassIds: app.sharedClassIds,
       sharedWithColleagues: app.sharedWithColleagues,
+      sharePaused: app.sharePaused,
+      shareStartsAt: app.shareStartsAt,
+      shareEndsAt: app.shareEndsAt,
+      speechEnabled: app.speechEnabled,
+      customLoggingEnabled: app.customLoggingEnabled,
     });
   }
 

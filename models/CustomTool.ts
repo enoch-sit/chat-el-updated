@@ -53,6 +53,16 @@ export interface ICustomTool extends Document {
   sharedWithColleagues: boolean;
   /** Admin-owned audience list; only admins change it. */
   assignments: IAppAssignment[];
+  /** Pauses creator share without clearing sharedClassIds. */
+  sharePaused: boolean;
+  /** Creator share starts at this time (inclusive); null = no start limit. */
+  shareStartsAt: Date | null;
+  /** Creator share ends at this time (exclusive); null = no end. */
+  shareEndsAt: Date | null;
+  /** False: speech is off for callers who cannot edit the app (owner and admins can still test). */
+  speechEnabled: boolean;
+  /** False: window.ChatElLog events are not stored. */
+  customLoggingEnabled: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -83,6 +93,14 @@ const CustomToolSchema = new Schema<ICustomTool>(
     sharedClassIds: { type: [Schema.Types.ObjectId], ref: "Class", default: [] },
     sharedWithColleagues: { type: Boolean, default: false },
     assignments: { type: [AppAssignmentSchema], default: [] },
+    // Share controls (lib/share-control.ts). Records written before these
+    // existed lack them; `.lean()` skips defaults, so every reader resolves
+    // missing fields with resolveShareControls.
+    sharePaused: { type: Boolean, default: false },
+    shareStartsAt: { type: Date, default: null },
+    shareEndsAt: { type: Date, default: null },
+    speechEnabled: { type: Boolean, default: true },
+    customLoggingEnabled: { type: Boolean, default: true },
   },
   { timestamps: true }
 );

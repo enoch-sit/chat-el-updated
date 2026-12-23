@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  AppWindow,
   ArrowRight,
   BarChart3,
   BookOpen,
@@ -110,6 +111,7 @@ const COPY = defineCopy({
     intro: "按下面的卡片，就可以進入那一科的練習和學習材料。",
     teacherArea: "教師專區",
     viewStudentData: "查看學生數據",
+    myApps: "我的應用",
     noSubjectsTitle: "還沒有開通任何科目",
     noSubjectsBody: "你的帳戶現在沒有可以進入的科目。請告訴老師或管理員，幫你開通權限。",
     comingSoon: "準備中",
@@ -129,6 +131,7 @@ const COPY = defineCopy({
     intro: "Tap a card below to open that subject's practice and learning materials.",
     teacherArea: "Teacher area",
     viewStudentData: "View student data",
+    myApps: "My apps",
     noSubjectsTitle: "No subjects open yet",
     noSubjectsBody: "Your account has no subjects to open yet. Please ask your teacher or the admin to open them for you.",
     comingSoon: "Coming soon",
@@ -199,32 +202,37 @@ export default function Home() {
           {/* ── Teacher entry ───────────────────────────────────────────────
               Teachers review student records here rather than inside each topic. */}
           {!loading && user?.role === "teacher" && (
-            <section className="mt-7">
-              <Link
-                href="/teacher/student-data"
-                className="group flex items-center gap-4 rounded-[16px] border-2 border-[#080808] bg-white p-4 shadow-[6px_6px_0px_#080808] transition-all hover:-translate-y-[2px] hover:shadow-[8px_8px_0px_#080808] active:translate-y-[1px] active:shadow-[3px_3px_0px_#080808] focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-[#146ef5] sm:p-5"
-              >
-                <span
-                  aria-hidden
-                  className="flex size-14 shrink-0 items-center justify-center rounded-[12px] border-2 border-[#080808] bg-[#ffae13] text-[#080808] shadow-[3px_3px_0px_#080808] rotate-3"
+            <section className="mt-7 grid gap-4 sm:grid-cols-2">
+              {(
+                [
+                  { href: "/teacher/student-data", label: copy.viewStudentData, Icon: BarChart3, accent: "bg-[#ffae13] rotate-3" },
+                  { href: "/teacher/apps", label: copy.myApps, Icon: AppWindow, accent: "bg-[#7dd3fc] -rotate-2" },
+                ] as const
+              ).map(({ href, label, Icon, accent }) => (
+                <Link
+                  key={href}
+                  href={href}
+                  className="group flex items-center gap-4 rounded-[16px] border-2 border-[#080808] bg-white p-4 shadow-[6px_6px_0px_#080808] transition-all hover:-translate-y-[2px] hover:shadow-[8px_8px_0px_#080808] active:translate-y-[1px] active:shadow-[3px_3px_0px_#080808] focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-[#146ef5] sm:p-5"
                 >
-                  <BarChart3 className="size-6" strokeWidth={2.5} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[14px] font-semibold text-[#5a5a5a]">{copy.teacherArea}</span>
-                  <span className="block text-[21px] font-bold leading-[1.2] sm:text-[23px]">
-                    {copy.viewStudentData}
+                  <span
+                    aria-hidden
+                    className={`flex size-14 shrink-0 items-center justify-center rounded-[12px] border-2 border-[#080808] text-[#080808] shadow-[3px_3px_0px_#080808] ${accent}`}
+                  >
+                    <Icon className="size-6" strokeWidth={2.5} />
                   </span>
-                </span>
-                <ArrowRight
-                  aria-hidden
-                  className="size-6 shrink-0 transition-transform duration-200 group-hover:translate-x-1"
-                  strokeWidth={2.5}
-                />
-              </Link>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[14px] font-semibold text-[#5a5a5a]">{copy.teacherArea}</span>
+                    <span className="block text-[21px] font-bold leading-[1.2] sm:text-[23px]">{label}</span>
+                  </span>
+                  <ArrowRight
+                    aria-hidden
+                    className="size-6 shrink-0 transition-transform duration-200 group-hover:translate-x-1"
+                    strokeWidth={2.5}
+                  />
+                </Link>
+              ))}
             </section>
           )}
-
           {/* ── Subject tiles ────────────────────────────────────────────── */}
           <section className="mt-7 pb-4 sm:mt-9">
             {loading ? (

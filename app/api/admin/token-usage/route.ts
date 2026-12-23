@@ -7,6 +7,7 @@ import {
   loadUserDirectory,
   parseUsageFilters,
 } from "@/lib/token-usage-query";
+import { buildSpeechReport } from "@/lib/speech/usage-query";
 
 /**
  * GET /api/admin/token-usage
@@ -22,6 +23,8 @@ import {
  *   role       admin | teacher | student
  *   q          search on username / display name
  *   userLimit  max rows in the per-student breakdown (default 200, max 1000)
+ *
+ * The JSON also carries `speech`: Azure Speech totals for 老師自訂工具 apps.
  */
 export async function GET(req: NextRequest) {
   if (!(await requireAdmin())) {
@@ -44,10 +47,15 @@ export async function GET(req: NextRequest) {
       School.find().select("name code").sort({ name: 1 }).lean(),
     ]);
 
-    const report = await buildUsageReport(filters, directory, { userLimit });
+    const [report, speech] = await Promise.all([
+      buildUsageReport(filters, directory, { userLimit }),
+      // Azure Speech totals (老師自訂工具 apps), with the same filters.
+      buildSpeechReport(filters, directory, { userLimit }),
+    ]);
 
     return NextResponse.json({
       ...report,
+      speech,
       schools: schools.map((s) => ({ id: String(s._id), name: s.name, code: s.code })),
     });
   } catch (err) {

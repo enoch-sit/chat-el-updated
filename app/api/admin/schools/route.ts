@@ -6,6 +6,7 @@ import { requireAdmin } from "@/lib/admin-auth";
 import { ALL_SUBJECTS, type Subject } from "@/models/User";
 import { sanitizeDisabledTopics, sanitizeEnabledTopics } from "@/lib/topics";
 import { isDuplicateKeyError } from "@/lib/duplicate-key";
+import { resolveSharePolicy } from "@/lib/share-control";
 
 function sanitizeSubjects(input: unknown): Subject[] {
   if (!Array.isArray(input)) return [];
@@ -37,6 +38,8 @@ export async function GET() {
       disabledTopics: s.disabledTopics ?? [],
       enabledTopics: s.enabledTopics ?? [],
       active: s.active,
+      // Missing fields read as the defaults (no migration needed).
+      appSharePolicy: resolveSharePolicy(s.appSharePolicy),
       userCount: countMap.get(String(s._id)) ?? 0,
       createdAt: s.createdAt,
     }))
@@ -82,6 +85,7 @@ export async function POST(req: NextRequest) {
         disabledTopics: school.disabledTopics,
         enabledTopics: school.enabledTopics,
         active: school.active,
+        appSharePolicy: resolveSharePolicy(school.appSharePolicy),
         userCount: 0,
         createdAt: school.createdAt,
       },

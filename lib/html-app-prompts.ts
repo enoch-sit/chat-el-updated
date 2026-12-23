@@ -7,6 +7,8 @@
 
 import type { Locale } from "@/lib/i18n/config";
 import type { SubjectValue } from "@/lib/subjects";
+import { SPEECH_PROMPT_SECTION } from "@/lib/speech/prompt";
+import { LOG_PROMPT_SECTION } from "@/lib/app-logs/prompt";
 
 const SHARED_RULES = `硬性要求：
 1. 回傳完整 HTML，必須是單一 HTML 文件。
@@ -68,6 +70,10 @@ export function buildAppSystemPrompt(subject: SubjectValue, locale: Locale): str
 ${SUBJECT_SECTIONS[subject]}
 
 ${SHARED_RULES}
+
+${SPEECH_PROMPT_SECTION}
+
+${LOG_PROMPT_SECTION}
 
 請同時提供：
 - title：應用名稱
