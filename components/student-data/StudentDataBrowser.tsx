@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FileText, Headphones, Loader2, MessageSquare, Mic, Users } from "lucide-react";
+import { Download, FileText, Headphones, Loader2, MessageSquare, Mic, Users } from "lucide-react";
 import { useCopy, useLocale } from "@/components/LocaleProvider";
 import { MarkdownBlock, MathText } from "@/components/student-data/markdown";
 import { COMMON_COPY } from "@/lib/i18n/common";
@@ -10,10 +10,12 @@ import {
   fetchPodcastAudio,
   fetchStudentRecords,
   fetchStudents,
+  studentDataExportUrl,
   topicLabelOf,
   type ChatRecord,
   type EssayDraftRecord,
   type PodcastRecord,
+  type StudentDataFilter,
   type StudentDataView,
   type StudentSummary,
 } from "@/lib/student-data";
@@ -53,6 +55,9 @@ const COPY = defineCopy({
     notWritten: "尚未撰寫",
     duration: (time: string) => `時長 ${time}`,
     loadAndPlay: "載入並播放",
+    downloadAll: "下載 CSV",
+    downloadAllHint: "按目前的學校、班級與單元篩選下載全部學生記錄",
+    downloadStudent: "下載此學生",
   },
   en: {
     unit: "Unit",
@@ -70,6 +75,9 @@ const COPY = defineCopy({
     notWritten: "Not written yet",
     duration: (time: string) => `Length ${time}`,
     loadAndPlay: "Load and play",
+    downloadAll: "Download CSV",
+    downloadAllHint: "Download every student's records matching the current school, class and unit filters",
+    downloadStudent: "Download this student",
   },
 });
 
@@ -102,17 +110,16 @@ async function loadRecords(
   view: StudentDataView,
   studentId: string,
   topic: string,
-  classId: string,
+  filter: StudentDataFilter,
 ): Promise<BrowserRecord[]> {
   const activeTopic = topic || undefined;
-  const activeClass = classId || undefined;
 
   if (view.kind === "essay") {
     const items = await fetchStudentRecords<EssayDraftRecord>(
       view,
       studentId,
       activeTopic,
-      activeClass,
+      filter,
     );
     return items.map((essay) => ({
       id: essay.id,
@@ -128,7 +135,7 @@ async function loadRecords(
       view,
       studentId,
       activeTopic,
-      activeClass,
+      filter,
     );
     return items.map((podcast) => ({
       id: podcast.id,
@@ -139,7 +146,7 @@ async function loadRecords(
     }));
   }
 
-  const items = await fetchStudentRecords<ChatRecord>(view, studentId, activeTopic, activeClass);
+  const items = await fetchStudentRecords<ChatRecord>(view, studentId, activeTopic, filter);
   return items.map((chat) => ({
     id: chat.id,
     title: chat.title,
@@ -153,11 +160,17 @@ export default function StudentDataBrowser({
   view,
   accent,
   classId = "",
+  schoolId = "",
+  allowExport = false,
 }: {
   view: StudentDataView;
   accent: string;
-  /** Empty means "all of the teacher's classes". */
+  /** Empty means "all of the teacher's classes" (or every class, for admins). */
   classId?: string;
+  /** Admins only: empty means every school. Teachers are always held to their own. */
+  schoolId?: string;
+  /** Admins only: show the CSV download links. The export route is admin-only. */
+  allowExport?: boolean;
 }) {
   const copy = useCopy(COPY);
   const common = useCopy(COMMON_COPY);
@@ -171,6 +184,11 @@ export default function StudentDataBrowser({
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
   const [audioByRecordId, setAudioByRecordId] = useState<Record<string, string>>({});
   const [loadingAudioId, setLoadingAudioId] = useState<string>("");
+
+  const filter = useMemo<StudentDataFilter>(
+    () => ({ classId: classId || undefined, schoolId: schoolId || undefined }),
+    [classId, schoolId],
+  );
 
   const topicLabel = useCallback(
     (value: string) => topicLabelOf(view, value, locale),
@@ -191,7 +209,7 @@ export default function StudentDataBrowser({
     setSelectedRecordId(null);
     setAudioByRecordId({});
 
-    fetchStudents(view, topic || undefined, classId || undefined)
+    fetchStudents(view, topic || undefined, filter)
       .then((items) => {
         if (!cancelled) setStudents(items);
       })
@@ -202,7 +220,7 @@ export default function StudentDataBrowser({
     return () => {
       cancelled = true;
     };
-  }, [view, topic, classId]);
+  }, [view, topic, filter]);
 
   // Load the selected student's records.
   useEffect(() => {
@@ -213,7 +231,7 @@ export default function StudentDataBrowser({
     setSelectedRecordId(null);
     setAudioByRecordId({});
 
-    loadRecords(view, selectedStudentId, topic, classId)
+    loadRecords(view, selectedStudentId, topic, filter)
       .then((items) => {
         if (cancelled) return;
         setRecords(items);
@@ -226,7 +244,7 @@ export default function StudentDataBrowser({
     return () => {
       cancelled = true;
     };
-  }, [view, selectedStudentId, topic, classId]);
+  }, [view, selectedStudentId, topic, filter]);
 
   const selectedStudent = useMemo(
     () => students.find((s) => s.id === selectedStudentId) ?? null,
@@ -247,7 +265,7 @@ export default function StudentDataBrowser({
           view,
           selectedStudentId,
           recordingId,
-          classId || undefined,
+          filter,
         );
         if (audioData) {
           setAudioByRecordId((prev) => ({ ...prev, [recordingId]: audioData }));
@@ -256,7 +274,7 @@ export default function StudentDataBrowser({
         setLoadingAudioId("");
       }
     },
-    [view, selectedStudentId, audioByRecordId, classId],
+    [view, selectedStudentId, audioByRecordId, filter],
   );
 
   const recordIcon =
@@ -265,30 +283,66 @@ export default function StudentDataBrowser({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-[#d8d8d8] bg-white">
-      {view.filterTopics.length > 0 && (
+      {(view.filterTopics.length > 0 || allowExport) && (
         <div className="flex flex-wrap items-center gap-2 border-b border-[#e8e8e8] px-4 py-3">
-          <span className="text-[11px] font-semibold uppercase tracking-[1px] text-[#ababab]">
-            {copy.unit}
-          </span>
-          {[
-            { value: ALL_TOPICS, label: copy.allTopics },
-            ...view.filterTopics.map((t) => ({ value: t.value, label: t.label[locale] })),
-          ].map((option) => {
-            const active = topic === option.value;
-            return (
-              <button
-                key={option.value || "all"}
-                type="button"
-                onClick={() => setTopic(option.value)}
-                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                  active ? "text-[#080808]" : "border-[#d8d8d8] text-[#5a5a5a] hover:bg-[#f7f8fb]"
-                }`}
-                style={active ? { borderColor: accent, backgroundColor: tint(accent) } : undefined}
+          {view.filterTopics.length > 0 && (
+            <>
+              <span className="text-[11px] font-semibold uppercase tracking-[1px] text-[#ababab]">
+                {copy.unit}
+              </span>
+              {[
+                { value: ALL_TOPICS, label: copy.allTopics },
+                ...view.filterTopics.map((t) => ({ value: t.value, label: t.label[locale] })),
+              ].map((option) => {
+                const active = topic === option.value;
+                return (
+                  <button
+                    key={option.value || "all"}
+                    type="button"
+                    onClick={() => setTopic(option.value)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                      active
+                        ? "text-[#080808]"
+                        : "border-[#d8d8d8] text-[#5a5a5a] hover:bg-[#f7f8fb]"
+                    }`}
+                    style={
+                      active ? { borderColor: accent, backgroundColor: tint(accent) } : undefined
+                    }
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+          {allowExport && (
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {selectedStudentId && (
+                <a
+                  href={studentDataExportUrl(view, {
+                    ...filter,
+                    topic: topic || undefined,
+                    studentId: selectedStudentId,
+                  })}
+                  target="_blank"
+                  rel="noopener"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#d8d8d8] px-3 py-1 text-xs font-medium text-[#363636] transition-colors hover:border-[#080808]"
+                >
+                  <Download className="size-3.5" /> {copy.downloadStudent}
+                </a>
+              )}
+              <a
+                href={studentDataExportUrl(view, { ...filter, topic: topic || undefined })}
+                target="_blank"
+                rel="noopener"
+                title={copy.downloadAllHint}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#080808] bg-[#080808] px-3 py-1 text-xs font-medium text-white transition-opacity hover:opacity-85"
               >
-                {option.label}
-              </button>
-            );
-          })}
+                <Download className="size-3.5" /> {copy.downloadAll}
+              </a>
+            </div>
+          )}
         </div>
       )}
 
@@ -331,6 +385,11 @@ export default function StudentDataBrowser({
                       <span className="block text-[10px] text-[#ababab]">
                         @{student.username} · {copy.recordCount(student.count)}
                       </span>
+                      {student.schoolName && (
+                        <span className="block truncate text-[10px] text-[#ababab]">
+                          {student.schoolName}
+                        </span>
+                      )}
                     </span>
                   </button>
                 );

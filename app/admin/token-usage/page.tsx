@@ -34,6 +34,7 @@ import { SUBJECTS, SUBJECT_LABELS } from "@/lib/subjects";
 import { RoleBadge, SubjectBadgeList } from "@/components/admin/badges";
 import { USAGE_TOPICS, topicLabel } from "@/lib/usage-topics";
 import { basePath, cn } from "@/lib/utils";
+import { sortSchoolsByPinyin } from "@/lib/school-sort";
 
 // ---------------------------------------------------------------------------
 // Types (mirror /api/admin/token-usage)
@@ -603,7 +604,7 @@ export default function TokenUsagePage() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="">全部學校</SelectItem>
-              {schools.map((s) => (
+              {sortSchoolsByPinyin(schools).map((s) => (
                 <SelectItem key={s.id} value={s.id}>
                   {s.name}
                 </SelectItem>

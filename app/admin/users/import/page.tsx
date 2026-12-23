@@ -26,6 +26,7 @@ import { SUBJECT_LABELS, ROLE_LABELS } from "@/lib/subjects";
 import { RoleBadge, SubjectBadgeList } from "@/components/admin/badges";
 import { currentAcademicYear, isValidAcademicYear } from "@/lib/academic-year";
 import { basePath } from "@/lib/utils";
+import { sortSchoolsByPinyin } from "@/lib/school-sort";
 
 interface SchoolRow {
   id: string;
@@ -500,7 +501,7 @@ export default function UserImportPage() {
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
-                {schools.map((s) => (
+                {sortSchoolsByPinyin(schools).map((s) => (
                   <SelectItem key={s.id} value={s.id}>
                     {s.name}
                     {!s.active && "（停用）"}

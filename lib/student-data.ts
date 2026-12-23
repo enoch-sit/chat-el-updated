@@ -30,6 +30,8 @@ export interface StudentSummary {
   id: string;
   displayName: string;
   username: string;
+  /** Set only when an admin browses every school at once. */
+  schoolName?: string;
   count: number;
   lastUpdatedAt: string | null;
 }
@@ -354,13 +356,22 @@ export async function fetchTeacherDataAccess(): Promise<TeacherDataAccess> {
   };
 }
 
+/**
+ * Narrows every fetch. Teachers only send `classId`; admins may also send
+ * `schoolId`, which the server ignores for teachers.
+ */
+export interface StudentDataFilter {
+  classId?: string;
+  schoolId?: string;
+}
+
 export async function fetchStudents(
   view: StudentDataView,
   topic?: string,
-  classId?: string,
+  filter: StudentDataFilter = {},
 ): Promise<StudentSummary[]> {
   const json = await fetchJson<{ students?: StudentSummary[] }>(
-    buildUrl(view, { topic, classId }),
+    buildUrl(view, { topic, ...filter }),
   );
   return Array.isArray(json?.students) ? json.students : [];
 }
@@ -369,10 +380,10 @@ export async function fetchStudentRecords<T>(
   view: StudentDataView,
   studentId: string,
   topic?: string,
-  classId?: string,
+  filter: StudentDataFilter = {},
 ): Promise<T[]> {
   const json = await fetchJson<{ items?: T[] }>(
-    buildUrl(view, { studentId, topic, classId }),
+    buildUrl(view, { studentId, topic, ...filter }),
   );
   return Array.isArray(json?.items) ? json.items : [];
 }
@@ -385,10 +396,25 @@ export async function fetchPodcastAudio(
   view: StudentDataView,
   studentId: string,
   recordingId: string,
-  classId?: string,
+  filter: StudentDataFilter = {},
 ): Promise<string> {
   const json = await fetchJson<{ item?: { audioData?: string } }>(
-    buildUrl(view, { studentId, recordingId, classId }),
+    buildUrl(view, { studentId, recordingId, ...filter }),
   );
   return json?.item?.audioData ?? "";
+}
+
+/**
+ * Admin-only CSV download of one view (see /api/admin/student-data/export).
+ * Without `studentId` it covers every student the filter allows.
+ */
+export function studentDataExportUrl(
+  view: StudentDataView,
+  params: StudentDataFilter & { topic?: string; studentId?: string },
+): string {
+  const search = new URLSearchParams({ view: view.key });
+  for (const [key, value] of Object.entries(params)) {
+    if (value) search.set(key, value);
+  }
+  return `${basePath}/api/admin/student-data/export?${search.toString()}`;
 }

@@ -2,7 +2,7 @@ import "server-only";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/mongodb";
 import { getSession } from "@/lib/session";
-import { User, effectiveDataSubjects, type Subject } from "@/models/User";
+import { ALL_SUBJECTS, User, effectiveDataSubjects, type Subject } from "@/models/User";
 import { School } from "@/models/School";
 import { Class } from "@/models/Class";
 
@@ -21,19 +21,25 @@ import { Class } from "@/models/Class";
  * Permissions are read from the database on each request rather than from the
  * session cookie: the cookie lives for 7 days, so a JWT copy would keep
  * granting access after an admin revoked it.
+ *
+ * Admins reuse the same endpoints for 後台 › 學生數據. They skip all three rules
+ * and may narrow the scope themselves with `?schoolId=` and `?classId=`.
  */
 
 export interface TeacherDataScope {
-  teacherId: string;
-  /** The school whose students this teacher may review. */
-  schoolId: mongoose.Types.ObjectId;
-  /** Every subject this teacher may review, not just the requested one. */
+  viewer: "teacher" | "admin";
+  /** The signed-in teacher; null for admins. */
+  teacherId: string | null;
+  /** The school whose students are visible. Null means every school (admins only). */
+  schoolId: mongoose.Types.ObjectId | null;
+  /** Every subject this viewer may review, not just the requested one. */
   dataSubjects: Subject[];
   /**
    * The classes in scope for this request: all of the teacher's classes, or the
    * single one they filtered down to. Empty means no students are visible.
+   * Null means no class restriction (admins only).
    */
-  classIds: mongoose.Types.ObjectId[];
+  classIds: mongoose.Types.ObjectId[] | null;
 }
 
 export type TeacherDataScopeResult =
@@ -56,6 +62,8 @@ export interface StudentSummary {
   id: string;
   displayName: string;
   username: string;
+  /** Only set for admins browsing every school, where the list mixes schools. */
+  schoolName?: string;
   count: number;
   lastUpdatedAt: Date | null;
 }
@@ -225,11 +233,20 @@ export async function requireTeacherSubject(
  * `req` is read for an optional `?classId=`. A class the teacher does not
  * belong to narrows the scope to nothing rather than erroring, so a stale
  * bookmark cannot be used to probe other classes.
+ *
+ * Admins are let through for every subject with the scope from
+ * `adminDataScope` (all schools unless `?schoolId=` / `?classId=` narrow it).
  */
 export async function requireTeacherDataScope(
   subject: Subject,
   req: Request,
 ): Promise<TeacherDataScopeResult> {
+  const session = await getSession();
+  if (session?.role === "admin") {
+    await connectDB();
+    return { ok: true, scope: adminDataScope(req) };
+  }
+
   const authorized = await requireTeacherSubject(subject);
   if (!authorized.ok) return authorized;
 
@@ -248,6 +265,7 @@ export async function requireTeacherDataScope(
   return {
     ok: true,
     scope: {
+      viewer: "teacher",
       teacherId: String(teacher.teacherId),
       schoolId: teacher.schoolId,
       dataSubjects: teacher.dataSubjects,
@@ -257,7 +275,48 @@ export async function requireTeacherDataScope(
 }
 
 /**
- * Look up one student, but only within the teacher's school and classes.
+ * An admin's scope: every school and class unless narrowed by `?schoolId=` /
+ * `?classId=`. A malformed id narrows to nothing, the same as for teachers.
+ * Only call this after confirming the session is an admin.
+ */
+export function adminDataScope(req: Request): TeacherDataScope {
+  const { searchParams } = new URL(req.url);
+  const schoolParam = searchParams.get("schoolId")?.trim();
+  const classParam = searchParams.get("classId")?.trim();
+
+  const schoolId = schoolParam ? toObjectId(schoolParam) : null;
+  let classIds: mongoose.Types.ObjectId[] | null = null;
+  if (schoolParam && !schoolId) {
+    classIds = [];
+  } else if (classParam) {
+    const classId = toObjectId(classParam);
+    classIds = classId ? [classId] : [];
+  }
+
+  return {
+    viewer: "admin",
+    teacherId: null,
+    schoolId,
+    dataSubjects: [...ALL_SUBJECTS],
+    classIds,
+  };
+}
+
+/**
+ * The `User` filter for the students this scope may see, or null when it can
+ * see none. Every student lookup goes through here so the rules cannot drift
+ * between the student list, the record view and the admin CSV export.
+ */
+export function scopedStudentFilter(scope: TeacherDataScope): Record<string, unknown> | null {
+  if (scope.classIds && scope.classIds.length === 0) return null;
+  const filter: Record<string, unknown> = { role: "student" };
+  if (scope.schoolId) filter.school = scope.schoolId;
+  if (scope.classIds) filter.classes = { $in: scope.classIds };
+  return filter;
+}
+
+/**
+ * Look up one student, but only within the viewer's scope.
  * Returns null when the id is malformed, is not a student, or sits outside that
  * scope — callers should treat all cases the same ("找不到該學生") so the
  * endpoint does not confirm the existence of students the teacher cannot see.
@@ -266,31 +325,28 @@ export async function findScopedStudent(
   scope: TeacherDataScope,
   studentId: string,
 ): Promise<ScopedStudent | null> {
-  if (scope.classIds.length === 0) return null;
+  const filter = scopedStudentFilter(scope);
+  if (!filter) return null;
 
   const objectId = toObjectId(studentId);
   if (!objectId) return null;
 
-  return User.findOne({
-    _id: objectId,
-    role: "student",
-    school: scope.schoolId,
-    classes: { $in: scope.classIds },
-  })
+  return User.findOne({ ...filter, _id: objectId })
     .select({ displayName: 1, username: 1 })
     .lean<ScopedStudent | null>();
 }
 
 /**
  * Turn per-user record stats (from a `$group` on `userId`) into a student list,
- * dropping every user outside the teacher's school and classes and sorting the
- * most recently active first.
+ * dropping every user outside the viewer's scope and sorting the most recently
+ * active first.
  */
 export async function summarizeStudents(
   scope: TeacherDataScope,
   grouped: StudentRecordStats[],
 ): Promise<StudentSummary[]> {
-  if (scope.classIds.length === 0) return [];
+  const filter = scopedStudentFilter(scope);
+  if (!filter) return [];
 
   const objectIds = grouped
     .map((g) => toObjectId(g._id))
@@ -298,14 +354,18 @@ export async function summarizeStudents(
 
   if (objectIds.length === 0) return [];
 
-  const students = await User.find({
-    _id: { $in: objectIds },
-    role: "student",
-    school: scope.schoolId,
-    classes: { $in: scope.classIds },
-  })
-    .select({ displayName: 1, username: 1 })
-    .lean<ScopedStudent[]>();
+  const students = await User.find({ ...filter, _id: { $in: objectIds } })
+    .select({ displayName: 1, username: 1, school: 1 })
+    .lean<(ScopedStudent & { school?: mongoose.Types.ObjectId | null })[]>();
+
+  // An admin looking at every school at once needs to tell the schools apart.
+  let schoolNames: Map<string, string> | null = null;
+  if (scope.viewer === "admin" && !scope.schoolId) {
+    const schools = await School.find()
+      .select({ name: 1 })
+      .lean<{ _id: mongoose.Types.ObjectId; name: string }[]>();
+    schoolNames = new Map(schools.map((s) => [String(s._id), String(s.name)]));
+  }
 
   const statsByUserId = new Map(grouped.map((g) => [g._id, g]));
 
@@ -313,10 +373,12 @@ export async function summarizeStudents(
     .map((s) => {
       const id = String(s._id);
       const stats = statsByUserId.get(id);
+      const schoolName = schoolNames && s.school ? schoolNames.get(String(s.school)) : undefined;
       return {
         id,
         displayName: String(s.displayName),
         username: String(s.username),
+        ...(schoolName ? { schoolName } : {}),
         count: stats?.count ?? 0,
         lastUpdatedAt: stats?.lastUpdatedAt ?? null,
       };

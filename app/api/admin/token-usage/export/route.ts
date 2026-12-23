@@ -3,6 +3,7 @@ import { connectDB } from "@/lib/mongodb";
 import { requireAdmin } from "@/lib/admin-auth";
 import { TokenUsage } from "@/models/TokenUsage";
 import { calculateUsageCost } from "@/lib/token-cost";
+import { toCsv } from "@/lib/csv";
 import { SUBJECT_LABELS, ROLE_LABELS } from "@/lib/subjects";
 import { resolveTopicKey, topicLabel } from "@/lib/usage-topics";
 import {
@@ -21,32 +22,6 @@ type ExportType = (typeof EXPORT_TYPES)[number];
 
 function isExportType(value: string): value is ExportType {
   return (EXPORT_TYPES as readonly string[]).includes(value);
-}
-
-/**
- * Excel and Sheets treat a cell starting with `=`, `+`, `-`, `@`, tab or CR as a
- * formula, so a value carrying one could execute when an admin opens this file.
- * Most columns here are server-derived, but school and display names come from
- * the user directory and `chatId` comes from a request body, so text cells get a
- * leading apostrophe. Numbers are exempt (a negative cost would otherwise stop
- * being a number), which is safe because they cannot carry a payload.
- */
-function csvCell(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  const s = String(value);
-  // Costs arrive pre-formatted as strings (see `money`), so "is it a number?"
-  // has to be decided by parsing rather than by typeof — otherwise a negative
-  // amount would be guarded and stop being numeric in the spreadsheet.
-  const isNumeric = s.trim() !== "" && Number.isFinite(Number(s));
-  const escaped = /^[=+\-@\t\r]/.test(s) && !isNumeric ? `'${s}` : s;
-  return /[",\n\r]/.test(escaped) ? `"${escaped.replace(/"/g, '""')}"` : escaped;
-}
-
-function toCsv(header: string[], rows: unknown[][]): string {
-  const lines = [header.map(csvCell).join(",")];
-  for (const row of rows) lines.push(row.map(csvCell).join(","));
-  // Prepend a BOM so Excel opens the Chinese headers as UTF-8.
-  return `\uFEFF${lines.join("\r\n")}\r\n`;
 }
 
 const money = (n: number) => n.toFixed(6);

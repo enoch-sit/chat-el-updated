@@ -31,6 +31,7 @@ import {
 import { StatusBadge } from "@/components/admin/badges";
 import { currentAcademicYear, isValidAcademicYear } from "@/lib/academic-year";
 import { basePath } from "@/lib/utils";
+import { sortSchoolsByPinyin } from "@/lib/school-sort";
 
 interface SchoolRow {
   id: string;
@@ -246,7 +247,7 @@ export default function ClassesPage() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="">全部學校</SelectItem>
-            {schools.map((s) => (
+            {sortSchoolsByPinyin(schools).map((s) => (
               <SelectItem key={s.id} value={s.id}>
                 {s.name}
               </SelectItem>
@@ -345,7 +346,7 @@ export default function ClassesPage() {
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {schools.map((s) => (
+                  {sortSchoolsByPinyin(schools).map((s) => (
                     <SelectItem key={s.id} value={s.id}>
                       {s.name}
                     </SelectItem>
